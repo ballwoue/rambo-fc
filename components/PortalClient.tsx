@@ -1,0 +1,1184 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Calendar,
+  Check,
+  Copy,
+  Download,
+  Lock,
+  MapPin,
+  QrCode,
+  ReceiptText,
+  Search,
+  Shield,
+  Users,
+  Wallet,
+  X,
+} from "lucide-react";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase";
+import {
+  type CashLedgerEntry,
+  type Matchday,
+  type PaymentStatus,
+  type PaymentWithMember,
+  type SquadMember,
+  TREASURER_INFO,
+  formatJersey,
+  formatMatchDate,
+  formatRupiah,
+  formatShortDate,
+  getPaymentStatus,
+} from "@/lib/types";
+
+type PortalTab = "kas" | "jadwal" | "skuad" | "laporan";
+type StatusFilter = "all" | PaymentStatus;
+
+export default function PortalClient() {
+  const [activeTab, setActiveTab] = useState<PortalTab>("kas");
+  const [matches, setMatches] = useState<Matchday[]>([]);
+  const [selectedMatchId, setSelectedMatchId] = useState<string>("");
+  const [payments, setPayments] = useState<PaymentWithMember[]>([]);
+  const [squad, setSquad] = useState<SquadMember[]>([]);
+  const [ledger, setLedger] = useState<CashLedgerEntry[]>([]);
+  const [loading, setLoading] = useState(Boolean(supabase));
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
+
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [posFilter, setPosFilter] = useState<string>("all");
+  const [copiedNmid, setCopiedNmid] = useState(false);
+  const [qrisModalOpen, setQrisModalOpen] = useState(false);
+
+  const fetchAllData = useCallback(async (preferredMatchId?: string) => {
+    if (!supabase) {
+      setLoading(false);
+      return;
+    }
+
+    const [matchesRes, squadRes, ledgerRes] = await Promise.all([
+      supabase
+        .from("matches")
+        .select("*")
+        .order("match_number", { ascending: false }),
+      supabase
+        .from("squad_members")
+        .select("*")
+        .eq("is_active", true)
+        .order("jersey_number", { ascending: true }),
+      supabase
+        .from("cash_ledger")
+        .select("*")
+        .order("transaction_date", { ascending: false })
+        .order("created_at", { ascending: false }),
+    ]);
+
+    const loadedMatches = (matchesRes.data as Matchday[] | null) ?? [];
+    setMatches(loadedMatches);
+    setSquad((squadRes.data as SquadMember[] | null) ?? []);
+    setLedger((ledgerRes.data as CashLedgerEntry[] | null) ?? []);
+
+    const activeId =
+      preferredMatchId && loadedMatches.some((m) => m.id === preferredMatchId)
+        ? preferredMatchId
+        : loadedMatches[0]?.id ?? "";
+
+    setSelectedMatchId((prev) => prev || activeId);
+
+    const targetMatchId = preferredMatchId || activeId;
+    if (targetMatchId) {
+      const { data: payData } = await supabase
+        .from("payments")
+        .select("*, squad_members(*)")
+        .eq("match_id", targetMatchId);
+      setPayments((payData as PaymentWithMember[] | null) ?? []);
+    } else {
+      setPayments([]);
+    }
+
+    setLoading(false);
+  }, []);
+
+  const fetchPaymentsForMatch = useCallback(async (matchId: string) => {
+    if (!supabase || !matchId) return;
+    const { data } = await supabase
+      .from("payments")
+      .select("*, squad_members(*)")
+      .eq("match_id", matchId);
+    setPayments((data as PaymentWithMember[] | null) ?? []);
+  }, []);
+
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+    const load = async () => {
+      if (!active) return;
+      await fetchAllData();
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [fetchAllData]);
+
+  useEffect(() => {
+    if (!supabase || !selectedMatchId) return;
+    let active = true;
+    const loadPayments = async () => {
+      if (!active) return;
+      await fetchPaymentsForMatch(selectedMatchId);
+    };
+    void loadPayments();
+    return () => {
+      active = false;
+    };
+  }, [selectedMatchId, fetchPaymentsForMatch]);
+
+  // Supabase Realtime subscriptions for live updates
+  useEffect(() => {
+    if (!supabase) return;
+
+    const channel = supabase
+      .channel("rambo-fc-public-realtime")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "payments" },
+        () => {
+          if (selectedMatchId) {
+            fetchPaymentsForMatch(selectedMatchId);
+          }
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "matches" },
+        () => {
+          fetchAllData(selectedMatchId);
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "squad_members" },
+        () => {
+          fetchAllData(selectedMatchId);
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "cash_ledger" },
+        () => {
+          fetchAllData(selectedMatchId);
+        }
+      )
+      .subscribe((status) => {
+        setRealtimeConnected(status === "SUBSCRIBED");
+      });
+
+    return () => {
+      supabase?.removeChannel(channel);
+    };
+  }, [selectedMatchId, fetchAllData, fetchPaymentsForMatch]);
+
+  const selectedMatch = useMemo(
+    () => matches.find((m) => m.id === selectedMatchId) ?? matches[0] ?? null,
+    [matches, selectedMatchId]
+  );
+
+  // Sort payments: Kurang -> Belum -> Lunas, then jersey number
+  const sortedPayments = useMemo(() => {
+    const order: Record<PaymentStatus, number> = {
+      kurang: 0,
+      belum: 1,
+      lunas: 2,
+    };
+    return [...payments].sort((a, b) => {
+      const sa = getPaymentStatus(a.amount_paid, a.amount_due);
+      const sb = getPaymentStatus(b.amount_paid, b.amount_due);
+      if (order[sa] !== order[sb]) return order[sa] - order[sb];
+      return (
+        (a.squad_members?.jersey_number ?? 99) -
+        (b.squad_members?.jersey_number ?? 99)
+      );
+    });
+  }, [payments]);
+
+  const counts = useMemo(() => {
+    let lunas = 0;
+    let kurang = 0;
+    let belum = 0;
+    let totalDue = 0;
+    let totalPaid = 0;
+
+    for (const p of payments) {
+      const st = getPaymentStatus(p.amount_paid, p.amount_due);
+      if (st === "lunas") lunas++;
+      else if (st === "kurang") kurang++;
+      else belum++;
+      totalDue += p.amount_due;
+      totalPaid += p.amount_paid;
+    }
+
+    const target = totalDue > 0 ? totalDue : selectedMatch?.target_amount ?? 0;
+    const remaining = Math.max(0, target - totalPaid);
+    const pct =
+      target > 0 ? Math.min(100, Math.round((totalPaid / target) * 100)) : 0;
+
+    return {
+      all: payments.length,
+      lunas,
+      kurang,
+      belum,
+      notLunas: kurang + belum,
+      target,
+      totalPaid,
+      remaining,
+      pct,
+    };
+  }, [payments, selectedMatch]);
+
+  const filteredPayments = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sortedPayments.filter((p) => {
+      const st = getPaymentStatus(p.amount_paid, p.amount_due);
+      const matchesStatus = statusFilter === "all" || st === statusFilter;
+      const name = (p.squad_members?.name ?? "").toLowerCase();
+      const pos = (p.squad_members?.position ?? "").toLowerCase();
+      const matchesQuery = !q || name.includes(q) || pos.includes(q);
+      return matchesStatus && matchesQuery;
+    });
+  }, [sortedPayments, statusFilter, searchQuery]);
+
+  const filteredSquad = useMemo(() => {
+    if (posFilter === "all") return squad;
+    return squad.filter((m) =>
+      m.position.toLowerCase().includes(posFilter.toLowerCase())
+    );
+  }, [squad, posFilter]);
+
+  const treasurySummary = useMemo(() => {
+    let income = 0;
+    let expense = 0;
+    for (const entry of ledger) {
+      if (entry.type === "income") income += entry.amount;
+      else expense += entry.amount;
+    }
+    return {
+      income,
+      expense,
+      balance: income - expense,
+    };
+  }, [ledger]);
+
+  const handleCopyNmid = async () => {
+    try {
+      await navigator.clipboard.writeText(TREASURER_INFO.nmid);
+      setCopiedNmid(true);
+      setTimeout(() => setCopiedNmid(false), 2000);
+    } catch {
+      // Fallback ignored if clipboard blocked
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-light-surface text-light-on-surface">
+      {/* Top Header */}
+      <header className="bg-light-surface-container-lowest border-b border-light-outline-variant px-gutter-md sm:px-gutter-lg py-gutter-md">
+        <div className="max-w-3xl mx-auto flex flex-col gap-gutter-md">
+          <div className="flex items-center justify-between gap-gutter-sm">
+            {/* Rambo FC Crest & Title */}
+            <div className="flex items-center gap-gutter-sm">
+              <img
+                src="/rambo-fc-logo.svg"
+                alt="Logo Rambo FC"
+                width={38}
+                height={42}
+                className="w-9 h-10 object-contain shrink-0"
+              />
+              <div className="flex flex-col">
+                <div className="flex items-center gap-2">
+                  <span className="font-headline text-[18px] font-bold leading-tight text-light-on-surface">
+                    Rambo FC
+                  </span>
+                  {realtimeConnected && (
+                    <span
+                      title="Terhubung ke Supabase Realtime"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success-container text-on-success-container text-[11px] font-semibold"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
+                      Live
+                    </span>
+                  )}
+                </div>
+                <span className="font-body text-[12px] text-light-on-surface-variant">
+                  Portal Kas Pemain
+                </span>
+              </div>
+            </div>
+
+            {/* Subtle Admin Login Link */}
+            <Link
+              href="/admin"
+              className="inline-flex items-center gap-gutter-xs text-light-on-surface-variant hover:text-light-primary font-label text-[12px] font-semibold transition-colors duration-120"
+            >
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Admin Login</span>
+            </Link>
+          </div>
+
+          {/* Matchday Selector Dropdown */}
+          {matches.length > 0 && (
+            <div className="flex flex-col gap-gutter-xs">
+              <label htmlFor="matchday-select" className="sr-only">
+                Pilih Matchday
+              </label>
+              <select
+                id="matchday-select"
+                value={selectedMatchId}
+                onChange={(e) => setSelectedMatchId(e.target.value)}
+                aria-label="Pilih Matchday"
+                className="w-full px-gutter-md py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[14px] font-semibold text-light-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus:border-light-primary"
+              >
+                {matches.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    Matchday #{m.match_number} — {formatMatchDate(m.match_date)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Desktop Segmented Navigation Tabs */}
+          <nav
+            aria-label="Navigasi portal desktop"
+            className="hidden md:grid md:grid-cols-4 gap-gutter-xs p-gutter-xs bg-light-surface-variant rounded-lg"
+          >
+            {(
+              [
+                { id: "kas", label: "Kas & Iuran", icon: Wallet },
+                { id: "jadwal", label: "Jadwal Matchday", icon: Calendar },
+                {
+                  id: "skuad",
+                  label: `Daftar Skuad (${squad.length})`,
+                  icon: Users,
+                },
+                { id: "laporan", label: "Transparansi Kas", icon: ReceiptText },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  aria-current={isActive ? "page" : undefined}
+                  className={`flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-sm rounded font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
+                    isActive
+                      ? "bg-light-surface-container-lowest text-light-primary shadow-2xs"
+                      : "text-light-on-surface-variant hover:text-light-on-surface"
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 px-gutter-md sm:px-gutter-lg pt-gutter-lg pb-24 md:pb-gutter-lg">
+        <div className="max-w-3xl mx-auto flex flex-col gap-gutter-lg">
+          {!isSupabaseConfigured && (
+            <div className="bg-warning-container border border-warning/30 text-on-warning-container rounded-lg p-gutter-md text-[14px]">
+              <p className="font-semibold">Konfigurasi Supabase Belum Diisi</p>
+              <p className="text-[12px] mt-1">
+                Tambahkan <code>NEXT_PUBLIC_SUPABASE_URL</code> dan{" "}
+                <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code> pada file{" "}
+                <code>.env.local</code> lalu jalankan SQL schema di{" "}
+                <code>supabase/schema.sql</code>.
+              </p>
+            </div>
+          )}
+
+          {loading ? (
+            <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-xl text-center text-light-on-surface-variant text-[14px]">
+              Memuat data kas &amp; skuad Rambo FC...
+            </div>
+          ) : (
+            <>
+              {/* TAB 1: KAS & IURAN */}
+              {activeTab === "kas" && (
+                <div className="flex flex-col gap-gutter-lg">
+                  {/* Payment Info Banner */}
+                  <section
+                    aria-label="Informasi Rekening Bendahara"
+                    className="bg-light-surface-container-low border border-light-primary rounded-lg p-gutter-md sm:p-gutter-lg flex flex-col gap-gutter-md"
+                  >
+                    <div className="flex items-start justify-between gap-gutter-md">
+                      <div className="flex flex-col gap-gutter-xs">
+                        <div className="flex items-center gap-gutter-xs text-light-primary">
+                          <QrCode className="w-4 h-4" aria-hidden="true" />
+                          <span className="font-label text-[12px] font-semibold uppercase tracking-wider">
+                            Info Transfer &amp; QRIS
+                          </span>
+                        </div>
+                        <p className="font-title text-[16px] font-semibold text-light-on-surface">
+                          {TREASURER_INFO.merchantName}
+                        </p>
+                        <p className="font-mono text-[13px] font-medium text-light-primary tabular-nums">
+                          NMID: {TREASURER_INFO.nmid} (Kode:{" "}
+                          {TREASURER_INFO.nmidCode})
+                        </p>
+                        <p className="font-body text-[12px] text-light-on-surface-variant">
+                          Scan QRIS (Semua Bank &amp; E-Wallet) • Iuran{" "}
+                          {formatRupiah(
+                            selectedMatch?.fee_per_player ??
+                              TREASURER_INFO.defaultFee
+                          )}{" "}
+                          / pemain
+                        </p>
+                      </div>
+                      <span className="px-gutter-sm py-gutter-xs rounded bg-light-surface-container-lowest border border-light-outline-variant font-label text-[12px] font-semibold text-light-primary shrink-0">
+                        QRIS Ready
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant">
+                      <button
+                        type="button"
+                        onClick={() => setQrisModalOpen(true)}
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-sm bg-light-primary text-light-on-primary hover:bg-light-primary-container px-gutter-md py-gutter-sm rounded font-label text-[14px] font-semibold transition-colors duration-120 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2"
+                      >
+                        <QrCode className="w-4 h-4" aria-hidden="true" />
+                        <span>Tampilkan QRIS</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopyNmid}
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-sm bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant hover:bg-light-surface-container px-gutter-md py-gutter-sm rounded font-label text-[14px] font-semibold transition-colors duration-120 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2"
+                      >
+                        {copiedNmid ? (
+                          <Check
+                            className="w-4 h-4 text-success"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Copy className="w-4 h-4" aria-hidden="true" />
+                        )}
+                        <span>
+                          {copiedNmid ? "NMID Tersalin!" : "Salin NMID"}
+                        </span>
+                      </button>
+                      <span className="font-body text-[12px] text-light-on-surface-variant">
+                        Sertakan nama di catatan pembayaran
+                      </span>
+                    </div>
+                  </section>
+
+                  {/* 3 KPI Cards */}
+                  <section
+                    aria-label="Ringkasan Kas Matchday"
+                    className="grid grid-cols-2 sm:grid-cols-3 gap-gutter-sm sm:gap-gutter-md items-stretch"
+                  >
+                    {/* KPI 1: Target */}
+                    <article className="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-xs">
+                      <span className="font-label text-[12px] font-semibold text-light-on-surface-variant uppercase tracking-wider">
+                        Target
+                      </span>
+                      <p className="font-headline text-[24px] font-bold leading-[30px] text-light-on-surface tabular-nums">
+                        {formatRupiah(counts.target)}
+                      </p>
+                      <span className="font-body text-[12px] text-light-on-surface-variant">
+                        {counts.all || squad.length} pemain
+                      </span>
+                    </article>
+
+                    {/* KPI 3: Sisa Piutang */}
+                    <article className="h-full sm:order-3 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-xs">
+                      <span className="font-label text-[12px] font-semibold text-light-on-surface-variant uppercase tracking-wider">
+                        Sisa Piutang
+                      </span>
+                      <p className="font-headline text-[24px] font-bold leading-[30px] text-warning tabular-nums">
+                        {formatRupiah(counts.remaining)}
+                      </p>
+                      <span className="font-body text-[12px] text-light-on-surface-variant">
+                        {counts.notLunas} belum lunas
+                      </span>
+                    </article>
+
+                    {/* KPI 2: Terkumpul */}
+                    <article className="col-span-2 sm:col-span-1 sm:order-2 h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-xs">
+                      <div className="flex items-center justify-between gap-gutter-xs">
+                        <span className="font-label text-[12px] font-semibold text-light-on-surface-variant uppercase tracking-wider">
+                          Terkumpul
+                        </span>
+                        <span className="font-mono text-[13px] font-medium text-success tabular-nums">
+                          {counts.pct}%
+                        </span>
+                      </div>
+                      <p className="font-headline text-[24px] font-bold leading-[30px] text-success tabular-nums">
+                        {formatRupiah(counts.totalPaid)}
+                      </p>
+                      <div
+                        className="w-full h-2 bg-light-surface-container-high rounded-full overflow-hidden"
+                        role="progressbar"
+                        aria-valuenow={counts.pct}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-label="Progres kas terkumpul"
+                      >
+                        <div
+                          className="h-full bg-success rounded-full transition-all duration-220"
+                          style={{ width: `${counts.pct}%` }}
+                        />
+                      </div>
+                    </article>
+                  </section>
+
+                  {/* Search & Filter Pills + Player List */}
+                  <section
+                    aria-label="Status Pembayaran Pemain"
+                    className="flex flex-col gap-gutter-md"
+                  >
+                    <div className="flex flex-col gap-gutter-sm">
+                      <div className="relative w-full">
+                        <Search
+                          className="w-4 h-4 text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                          aria-hidden="true"
+                        />
+                        <input
+                          type="search"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="Cari nama pemain..."
+                          aria-label="Cari nama pemain"
+                          className="w-full pl-10 pr-gutter-md py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[14px] text-light-on-surface placeholder:text-light-on-surface-variant focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus:border-light-primary"
+                        />
+                      </div>
+
+                      <div
+                        className="flex flex-wrap items-center gap-gutter-xs"
+                        role="tablist"
+                        aria-label="Filter status pembayaran"
+                      >
+                        {(
+                          [
+                            { id: "all", label: `Semua (${counts.all})`, dot: "" },
+                            {
+                              id: "lunas",
+                              label: `Lunas (${counts.lunas})`,
+                              dot: "bg-success",
+                            },
+                            {
+                              id: "kurang",
+                              label: `Kurang (${counts.kurang})`,
+                              dot: "bg-warning",
+                            },
+                            {
+                              id: "belum",
+                              label: `Belum (${counts.belum})`,
+                              dot: "bg-light-error",
+                            },
+                          ] as const
+                        ).map((f) => {
+                          const active = statusFilter === f.id;
+                          return (
+                            <button
+                              key={f.id}
+                              type="button"
+                              role="tab"
+                              aria-selected={active}
+                              onClick={() => setStatusFilter(f.id)}
+                              className={`inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
+                                active
+                                  ? "bg-light-primary text-light-on-primary"
+                                  : "bg-light-surface-container-lowest text-light-on-surface-variant border border-light-outline-variant hover:bg-light-surface-container-low"
+                              }`}
+                            >
+                              {f.dot && (
+                                <span
+                                  className={`w-2 h-2 rounded-full ${
+                                    active ? "bg-white" : f.dot
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span>{f.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Player List Container */}
+                    <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg divide-y divide-light-outline-variant overflow-hidden">
+                      {filteredPayments.length === 0 ? (
+                        <div className="p-gutter-xl flex flex-col items-center justify-center text-center gap-gutter-sm">
+                          <span className="w-12 h-12 rounded-full bg-light-surface-container-low text-light-primary flex items-center justify-center">
+                            <Wallet className="w-5 h-5" aria-hidden="true" />
+                          </span>
+                          <p className="font-title text-[14px] font-semibold text-light-on-surface">
+                            {payments.length === 0
+                              ? "Belum Ada Tagihan Matchday"
+                              : "Pemain Tidak Ditemukan"}
+                          </p>
+                          <p className="font-body text-[12px] text-light-on-surface-variant max-w-xs">
+                            {payments.length === 0
+                              ? "Tagihan iuran akan muncul otomatis setelah bendahara membuat jadwal matchday."
+                              : "Coba ubah kata kunci pencarian atau pilih filter status lainnya."}
+                          </p>
+                        </div>
+                      ) : (
+                        filteredPayments.map((p) => {
+                          const status = getPaymentStatus(
+                            p.amount_paid,
+                            p.amount_due
+                          );
+                          const pct =
+                            p.amount_due > 0
+                              ? Math.min(
+                                  100,
+                                  Math.round((p.amount_paid / p.amount_due) * 100)
+                                )
+                              : 100;
+                          const diff = Math.max(0, p.amount_due - p.amount_paid);
+                          const memberName = p.squad_members?.name ?? "Pemain";
+                          const jersey = formatJersey(
+                            p.squad_members?.jersey_number ?? 0
+                          );
+
+                          return (
+                            <div
+                              key={p.id}
+                              className="p-gutter-md flex flex-col gap-gutter-sm"
+                            >
+                              <div className="flex items-center justify-between gap-gutter-sm">
+                                <div className="flex items-center gap-gutter-sm">
+                                  <span className="w-8 h-8 rounded-full bg-light-surface-container-low text-light-primary font-mono text-[13px] font-medium flex items-center justify-center shrink-0 tabular-nums">
+                                    {jersey}
+                                  </span>
+                                  <div className="flex flex-col">
+                                    <span className="font-title text-[14px] font-semibold text-light-on-surface">
+                                      {memberName}
+                                    </span>
+                                    {p.squad_members?.position && (
+                                      <span className="text-[11px] text-light-on-surface-variant">
+                                        {p.squad_members.position}
+                                        {p.payment_method
+                                          ? ` • ${p.payment_method}`
+                                          : ""}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {status === "lunas" && (
+                                  <span
+                                    role="status"
+                                    className="inline-flex items-center gap-gutter-xs bg-success-container text-on-success-container px-gutter-sm py-gutter-xs rounded-full font-label text-[12px] font-semibold"
+                                  >
+                                    <span className="w-1.5 h-1.5 rounded-full bg-success" />
+                                    Lunas
+                                  </span>
+                                )}
+                                {status === "kurang" && (
+                                  <span
+                                    role="status"
+                                    className="inline-flex items-center gap-gutter-xs bg-warning-container text-on-warning-container px-gutter-sm py-gutter-xs rounded-full font-label text-[12px] font-semibold"
+                                  >
+                                    <span className="w-1.5 h-1.5 rounded-full bg-warning" />
+                                    Kurang
+                                  </span>
+                                )}
+                                {status === "belum" && (
+                                  <span
+                                    role="status"
+                                    className="inline-flex items-center gap-gutter-xs bg-light-error-container text-light-on-error-container px-gutter-sm py-gutter-xs rounded-full font-label text-[12px] font-semibold"
+                                  >
+                                    <span className="w-1.5 h-1.5 rounded-full bg-light-error" />
+                                    Belum Bayar
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex items-center justify-between gap-gutter-md">
+                                <span className="font-body text-[12px] text-light-on-surface-variant tabular-nums">
+                                  {formatRupiah(p.amount_paid)} /{" "}
+                                  {formatRupiah(p.amount_due)}
+                                </span>
+                                <span
+                                  className={`font-title text-[14px] font-semibold tabular-nums ${
+                                    status === "lunas"
+                                      ? "text-success"
+                                      : status === "kurang"
+                                        ? "text-warning"
+                                        : "text-light-error"
+                                  }`}
+                                >
+                                  {diff === 0 ? "Rp 0" : `-${formatRupiah(diff)}`}
+                                </span>
+                              </div>
+
+                              <div className="w-full h-2 bg-light-surface-container-high rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-220 ${
+                                    status === "lunas"
+                                      ? "bg-success"
+                                      : status === "kurang"
+                                        ? "bg-warning"
+                                        : "bg-light-error"
+                                  }`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </section>
+                </div>
+              )}
+
+              {/* TAB 2: JADWAL MATCHDAY */}
+              {activeTab === "jadwal" && (
+                <div className="flex flex-col gap-gutter-md">
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <h2 className="font-headline text-[18px] font-bold text-light-on-surface">
+                      Jadwal Matchday
+                    </h2>
+                    <span className="font-label text-[12px] font-semibold text-light-primary bg-light-surface-container-low px-gutter-sm py-gutter-xs rounded-full">
+                      {matches.length} Jadwal
+                    </span>
+                  </div>
+
+                  {matches.length === 0 ? (
+                    <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-xl flex flex-col items-center justify-center text-center gap-gutter-sm">
+                      <span className="w-12 h-12 rounded-full bg-light-surface-container-low text-light-primary flex items-center justify-center">
+                        <Calendar className="w-5 h-5" aria-hidden="true" />
+                      </span>
+                      <p className="font-title text-[14px] font-semibold text-light-on-surface">
+                        Belum Ada Jadwal Matchday
+                      </p>
+                      <p className="font-body text-[12px] text-light-on-surface-variant max-w-xs">
+                        Jadwal pertandingan mendatang akan tampil di sini setelah ditambahkan oleh admin.
+                      </p>
+                    </div>
+                  ) : (
+                    matches.map((m, idx) => (
+                      <article
+                        key={m.id}
+                        className={`bg-light-surface-container-lowest rounded-lg p-gutter-md sm:p-gutter-lg flex flex-col gap-gutter-md border ${
+                          idx === 0
+                            ? "border-light-primary"
+                            : "border-light-outline-variant"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-gutter-sm">
+                          <div className="flex flex-col gap-gutter-xs">
+                            <span
+                              className={`font-label text-[12px] font-semibold uppercase tracking-wider ${
+                                idx === 0
+                                  ? "text-light-primary"
+                                  : "text-light-on-surface-variant"
+                              }`}
+                            >
+                              Matchday #{m.match_number}
+                              {idx === 0 ? " • Terbaru" : ""}
+                            </span>
+                            <h3 className="font-title text-[16px] font-semibold text-light-on-surface">
+                              {m.title}
+                            </h3>
+                          </div>
+
+                          <span
+                            className={`inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full font-label text-[12px] font-semibold shrink-0 ${
+                              m.status === "booked"
+                                ? "bg-success-container text-on-success-container"
+                                : m.status === "completed"
+                                  ? "bg-light-surface-container text-light-primary"
+                                  : "bg-light-surface-variant text-light-on-surface-variant"
+                            }`}
+                          >
+                            {m.status === "booked" && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-success" />
+                            )}
+                            {m.status === "booked"
+                              ? "Lap. Terpesan"
+                              : m.status === "completed"
+                                ? "Selesai"
+                                : "Terjadwal"}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-col gap-gutter-xs text-light-on-surface-variant">
+                          <div className="flex items-center gap-gutter-sm">
+                            <Calendar
+                              className="w-4 h-4 text-light-primary shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="font-body text-[14px] text-light-on-surface">
+                              {formatMatchDate(m.match_date)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-gutter-sm">
+                            <MapPin
+                              className="w-4 h-4 text-light-primary shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="font-body text-[14px] text-light-on-surface-variant">
+                              {m.venue}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant">
+                          <span className="font-label text-[12px] font-semibold text-light-on-surface">
+                            Target Kas:{" "}
+                            <strong className="text-light-primary tabular-nums">
+                              {formatRupiah(m.target_amount)}
+                            </strong>{" "}
+                            <span className="text-light-on-surface-variant font-normal">
+                              ({formatRupiah(m.fee_per_player)}/pemain)
+                            </span>
+                          </span>
+
+                          <a
+                            href={
+                              m.maps_url ||
+                              `https://maps.google.com/?q=${encodeURIComponent(m.venue)}`
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low text-light-primary border border-light-outline-variant hover:bg-light-surface-container font-label text-[12px] font-semibold transition-colors duration-120"
+                          >
+                            <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Maps</span>
+                          </a>
+                        </div>
+                      </article>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {/* TAB 3: DAFTAR 19 SKUAD */}
+              {activeTab === "skuad" && (
+                <div className="flex flex-col gap-gutter-md">
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <h2 className="font-headline text-[18px] font-bold text-light-on-surface">
+                      Daftar Skuad Rambo FC
+                    </h2>
+                    <span className="font-label text-[12px] font-semibold text-light-primary bg-light-surface-container-low px-gutter-sm py-gutter-xs rounded-full tabular-nums">
+                      {squad.length} Pemain
+                    </span>
+                  </div>
+
+                  <div
+                    className="flex flex-wrap items-center gap-gutter-xs"
+                    role="tablist"
+                    aria-label="Filter posisi skuad"
+                  >
+                    {["all", "GK", "Anchor", "Flank", "Pivot"].map((pos) => {
+                      const active = posFilter === pos;
+                      return (
+                        <button
+                          key={pos}
+                          type="button"
+                          onClick={() => setPosFilter(pos)}
+                          className={`px-gutter-md py-gutter-xs rounded-full font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
+                            active
+                              ? "bg-light-primary text-light-on-primary"
+                              : "bg-light-surface-container-lowest text-light-on-surface-variant border border-light-outline-variant hover:bg-light-surface-container-low"
+                          }`}
+                        >
+                          {pos === "all" ? "Semua" : pos}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {filteredSquad.length === 0 ? (
+                    <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-xl flex flex-col items-center justify-center text-center gap-gutter-sm">
+                      <span className="w-12 h-12 rounded-full bg-light-surface-container-low text-light-primary flex items-center justify-center">
+                        <Users className="w-5 h-5" aria-hidden="true" />
+                      </span>
+                      <p className="font-title text-[14px] font-semibold text-light-on-surface">
+                        {squad.length === 0
+                          ? "Daftar Skuad Masih Kosong"
+                          : "Tidak Ada Pemain di Posisi Ini"}
+                      </p>
+                      <p className="font-body text-[12px] text-light-on-surface-variant max-w-xs">
+                        {squad.length === 0
+                          ? "Data anggota skuad aktif akan otomatis muncul setelah didaftarkan oleh admin."
+                          : "Pilih filter posisi lain untuk melihat anggota skuad Rambo FC."}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm sm:gap-gutter-md">
+                      {filteredSquad.map((member) => (
+                        <article
+                          key={member.id}
+                          className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex items-center justify-between gap-gutter-sm"
+                        >
+                          <div className="flex items-center gap-gutter-sm">
+                            <span className="w-10 h-10 rounded-full bg-light-surface-container-low text-light-primary font-mono text-[13px] font-semibold flex items-center justify-center shrink-0 tabular-nums">
+                              {formatJersey(member.jersey_number)}
+                            </span>
+                            <div className="flex flex-col">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-title text-[14px] font-semibold text-light-on-surface">
+                                  {member.name}
+                                </span>
+                                {member.is_captain && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-light-surface-container text-light-primary text-[10px] font-bold uppercase">
+                                    <Shield className="w-2.5 h-2.5" />C
+                                  </span>
+                                )}
+                              </div>
+                              <span className="font-body text-[12px] text-light-on-surface-variant">
+                                {member.position}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container font-label text-[11px] font-semibold">
+                            Aktif
+                          </span>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 4: TRANSPARANSI KAS */}
+              {activeTab === "laporan" && (
+                <div className="flex flex-col gap-gutter-md">
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <h2 className="font-headline text-[18px] font-bold text-light-on-surface">
+                      Transparansi Kas Tim
+                    </h2>
+                    <span className="font-label text-[12px] font-semibold text-light-on-surface-variant">
+                      {ledger.length} Mutasi
+                    </span>
+                  </div>
+
+                  {/* Treasury Balance Card */}
+                  <article className="bg-light-surface-container-low border border-light-primary rounded-lg p-gutter-md sm:p-gutter-lg flex flex-col gap-gutter-md">
+                    <div className="flex items-center justify-between gap-gutter-sm">
+                      <div className="flex flex-col gap-gutter-xs">
+                        <span className="font-label text-[12px] font-semibold text-light-primary uppercase tracking-wider">
+                          Saldo Kas Tim Saat Ini
+                        </span>
+                        <p className="font-headline text-[24px] sm:text-[32px] font-bold text-light-on-surface tabular-nums">
+                          {formatRupiah(treasurySummary.balance)}
+                        </p>
+                      </div>
+                      <span className="w-10 h-10 rounded bg-light-primary text-light-on-primary flex items-center justify-center shrink-0">
+                        <Wallet className="w-5 h-5" aria-hidden="true" />
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-gutter-md pt-gutter-sm border-t border-light-outline-variant">
+                      <div className="flex flex-col gap-gutter-xs">
+                        <span className="font-body text-[12px] text-light-on-surface-variant">
+                          Total Pemasukan
+                        </span>
+                        <span className="font-title text-[14px] font-semibold text-success tabular-nums">
+                          +{formatRupiah(treasurySummary.income)}
+                        </span>
+                      </div>
+                      <div className="flex flex-col gap-gutter-xs">
+                        <span className="font-body text-[12px] text-light-on-surface-variant">
+                          Total Pengeluaran
+                        </span>
+                        <span className="font-title text-[14px] font-semibold text-light-error tabular-nums">
+                          -{formatRupiah(treasurySummary.expense)}
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+
+                  {/* Ledger List */}
+                  <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg divide-y divide-light-outline-variant overflow-hidden">
+                    <div className="px-gutter-md py-gutter-sm bg-light-surface-container-low">
+                      <span className="font-label text-[12px] font-semibold text-light-primary uppercase tracking-wider">
+                        Mutasi Kas Terbaru
+                      </span>
+                    </div>
+
+                    {ledger.length === 0 ? (
+                      <div className="p-gutter-xl flex flex-col items-center justify-center text-center gap-gutter-sm">
+                        <span className="w-12 h-12 rounded-full bg-light-surface-container-low text-light-primary flex items-center justify-center">
+                          <ReceiptText className="w-5 h-5" aria-hidden="true" />
+                        </span>
+                        <p className="font-title text-[14px] font-semibold text-light-on-surface">
+                          Belum Ada Mutasi Kas
+                        </p>
+                        <p className="font-body text-[12px] text-light-on-surface-variant max-w-xs">
+                          Catatan pemasukan iuran dan pengeluaran operasional tim akan tercatat transparan di sini.
+                        </p>
+                      </div>
+                    ) : (
+                      ledger.map((item) => {
+                        const isIncome = item.type === "income";
+                        return (
+                          <div
+                            key={item.id}
+                            className="p-gutter-md flex items-center justify-between gap-gutter-md"
+                          >
+                            <div className="flex items-center gap-gutter-sm">
+                              <span
+                                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                                  isIncome
+                                    ? "bg-success-container text-on-success-container"
+                                    : "bg-light-error-container text-light-on-error-container"
+                                }`}
+                              >
+                                {isIncome ? (
+                                  <ArrowDownLeft className="w-4 h-4" />
+                                ) : (
+                                  <ArrowUpRight className="w-4 h-4" />
+                                )}
+                              </span>
+                              <div className="flex flex-col">
+                                <span className="font-title text-[14px] font-semibold text-light-on-surface">
+                                  {item.title}
+                                </span>
+                                <span className="font-body text-[12px] text-light-on-surface-variant">
+                                  {formatShortDate(item.transaction_date)}
+                                  {item.description
+                                    ? ` • ${item.description}`
+                                    : ""}
+                                </span>
+                              </div>
+                            </div>
+                            <span
+                              className={`font-title text-[14px] font-semibold tabular-nums shrink-0 ${
+                                isIncome ? "text-success" : "text-light-error"
+                              }`}
+                            >
+                              {isIncome ? "+" : "-"}
+                              {formatRupiah(item.amount)}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </main>
+
+      {/* QRIS Pop-up Modal */}
+      {qrisModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="qris-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-gutter-md bg-light-on-surface/50"
+          onClick={() => setQrisModalOpen(false)}
+        >
+          <div
+            className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl w-full max-w-md p-gutter-lg flex flex-col gap-gutter-md shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-gutter-md">
+              <div className="flex flex-col">
+                <h2
+                  id="qris-modal-title"
+                  className="font-headline text-[18px] font-bold text-light-on-surface"
+                >
+                  QRIS Resmi Bendahara
+                </h2>
+                <p className="font-body text-[12px] text-light-on-surface-variant">
+                  {TREASURER_INFO.merchantName} • NMID {TREASURER_INFO.nmid}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrisModalOpen(false)}
+                aria-label="Tutup modal QRIS"
+                className="p-1.5 rounded text-light-on-surface-variant hover:bg-light-surface-container-low cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-light-surface-container-low border border-light-outline-variant rounded-lg p-gutter-sm flex items-center justify-center">
+              <img
+                src="/qris-iqbal.jpg"
+                alt="QRIS IQBAL DEV, Service"
+                className="w-full max-h-[60vh] object-contain rounded"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-gutter-sm">
+              <button
+                type="button"
+                onClick={() => setQrisModalOpen(false)}
+                className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant text-[13px] font-semibold text-light-on-surface hover:bg-light-surface-container-low cursor-pointer"
+              >
+                Tutup
+              </button>
+              <a
+                href="/qris-iqbal.jpg"
+                download="QRIS-IQBAL-DEV-RamboFC.jpg"
+                className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container text-[13px] font-semibold"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>Download QRIS</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Pill-Shaped Bottom Navigation Bar */}
+      <nav
+        aria-label="Navigasi portal mobile"
+        className="md:hidden fixed bottom-4 left-4 right-4 z-40"
+      >
+        <div className="max-w-md mx-auto bg-light-surface-container-lowest border border-light-outline-variant rounded-full p-gutter-xs shadow-md grid grid-cols-4 gap-gutter-xs">
+          {(
+            [
+              { id: "kas", label: "Kas", icon: Wallet },
+              { id: "jadwal", label: "Jadwal", icon: Calendar },
+              { id: "skuad", label: "Skuad", icon: Users },
+              { id: "laporan", label: "Laporan", icon: ReceiptText },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                aria-current={active ? "page" : undefined}
+                className={`flex flex-col items-center justify-center gap-gutter-xs py-gutter-xs px-gutter-xs rounded-full transition-colors duration-120 cursor-pointer ${
+                  active
+                    ? "bg-light-primary text-light-on-primary"
+                    : "text-light-on-surface-variant hover:text-light-on-surface"
+                }`}
+              >
+                <Icon className="w-4 h-4" aria-hidden="true" />
+                <span className="font-label text-[11px] font-semibold">
+                  {tab.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}

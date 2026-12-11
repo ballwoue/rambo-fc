@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 132" fill="none">
+  <defs>
+    <clipPath id="rfc-shield-clip">
+      <path d="M60 12L104 29V66C104 92 84 111 60 120C36 111 16 92 16 66V29L60 12Z" />
+    </clipPath>
+  </defs>
+
+  <!-- Outer Royal Purple Shield -->
+  <path
+    d="M60 4L112 24V66C112 97 88 119 60 128C32 119 8 97 8 66V24L60 4Z"
+    fill="#6D28D9"
+  />
+
+  <!-- Inner Obsidian Black Border -->
+  <path
+    d="M60 9L107 27V66C107 94 86 114 60 123C34 114 13 94 13 66V27L60 9Z"
+    fill="#09090B"
+  />
+
+  <!-- Inner Deep Royal Purple Fill -->
+  <g clip-path="url(#rfc-shield-clip)">
+    <rect x="14" y="10" width="92" height="112" fill="#4C1D95" />
+    <polygon points="14,32 106,18 106,44 14,58" fill="#6D28D9" opacity="0.45" />
+  </g>
+
+  <!-- RFC Monogram -->
+  <text
+    x="60"
+    y="66"
+    text-anchor="middle"
+    fill="#FFFFFF"
+    font-family="Mulish, Arial Black, sans-serif"
+    font-weight="900"
+    font-size="29"
+    letter-spacing="1"
+  >
+    RFC
+  </text>
+
+  <!-- RAMBO FC Subtitle -->
+  <text
+    x="60"
+    y="83"
+    text-anchor="middle"
+    fill="#FFFFFF"
+    font-family="Instrument Sans, Arial, sans-serif"
+    font-weight="700"
+    font-size="10.5"
+    letter-spacing="2.2"
+  >
+    RAMBO FC
+  </text>
+
+  <!-- Football Emblem -->
+  <circle cx="60" cy="101" r="9" fill="#FFFFFF" />
+  <polygon
+    points="60,95.2 65.2,99 63.2,105.2 56.8,105.2 54.8,99"
+    fill="#09090B"
+  />
+</svg>
