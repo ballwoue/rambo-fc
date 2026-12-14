@@ -53,6 +53,17 @@ export interface CashLedgerEntry {
   created_at?: string;
 }
 
+export type GalleryCategory = "matchday" | "squad" | "fun";
+
+export interface GalleryPhoto {
+  id: string;
+  title: string;
+  caption: string | null;
+  category: GalleryCategory;
+  image_url: string;
+  created_at?: string;
+}
+
 export const TREASURER_INFO = {
   merchantName: "IQBAL DEV, Service",
   nmid: "ID1026660323639",
@@ -74,9 +85,9 @@ export function getPaymentStatus(
   amountPaid: number,
   amountDue: number
 ): PaymentStatus {
-  if (amountDue <= 0 || amountPaid >= amountDue) return "lunas";
-  if (amountPaid > 0) return "kurang";
-  return "belum";
+  if (amountDue > 0 && amountPaid <= 0) return "belum";
+  if (amountPaid > 0 && amountPaid < amountDue) return "kurang";
+  return "lunas";
 }
 
 export function formatMatchDate(dateString: string): string {

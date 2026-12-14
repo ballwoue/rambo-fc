@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Calendar,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
@@ -15,6 +16,7 @@ import {
   Edit3,
   ExternalLink,
   Flag,
+  ImagePlus,
   LogOut,
   MessageSquare,
   Plus,
@@ -23,12 +25,24 @@ import {
   Shield,
   Trash2,
   Users,
+  Volume2,
+  VolumeX,
   Wallet,
   X,
 } from "lucide-react";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
+import { compressImageForUpload } from "@/lib/imageUtils";
+import {
+  isSoundMuted,
+  playPopSound,
+  playSuccessSound,
+  playWhistleSound,
+  setSoundMuted as persistSoundMuted,
+} from "@/lib/sound";
 import {
   type CashLedgerEntry,
+  type GalleryCategory,
+  type GalleryPhoto,
   type Matchday,
   type PaymentStatus,
   type PaymentWithMember,
@@ -41,8 +55,14 @@ import {
   getPaymentStatus,
 } from "@/lib/types";
 
-type AdminSection = "kas" | "skuad" | "jadwal" | "riwayat";
+type AdminSection = "kas" | "skuad" | "jadwal" | "riwayat" | "galeri";
 type StatusFilter = "all" | PaymentStatus;
+
+const GALLERY_CATEGORY_LABELS: Record<GalleryCategory, string> = {
+  squad: "Foto Bersama",
+  matchday: "Aksi Lapangan",
+  fun: "Momen Seru",
+};
 
 export default function AdminDashboardClient() {
   const [session, setSession] = useState<Session | null>(null);
@@ -58,8 +78,10 @@ export default function AdminDashboardClient() {
   const [payments, setPayments] = useState<PaymentWithMember[]>([]);
   const [squad, setSquad] = useState<SquadMember[]>([]);
   const [ledger, setLedger] = useState<CashLedgerEntry[]>([]);
+  const [gallery, setGallery] = useState<GalleryPhoto[]>([]);
   const [loadingData, setLoadingData] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [muted, setMuted] = useState(false);
 
   // Filters
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -151,6 +173,26 @@ export default function AdminDashboardClient() {
     match_id: "",
   });
 
+  const [galleryModal, setGalleryModal] = useState<{
+    open: boolean;
+    editing: GalleryPhoto | null;
+    title: string;
+    caption: string;
+    category: GalleryCategory;
+    file: File | null;
+    previewUrl: string;
+    uploading: boolean;
+  }>({
+    open: false,
+    editing: null,
+    title: "",
+    caption: "",
+    category: "matchday",
+    file: null,
+    previewUrl: "",
+    uploading: false,
+  });
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
@@ -182,7 +224,7 @@ export default function AdminDashboardClient() {
   const fetchAllData = useCallback(async (preferredMatchId?: string) => {
     if (!supabase) return;
 
-    const [matchesRes, squadRes, ledgerRes] = await Promise.all([
+    const [matchesRes, squadRes, ledgerRes, galleryRes] = await Promise.all([
       supabase
         .from("matches")
         .select("*")
@@ -196,12 +238,17 @@ export default function AdminDashboardClient() {
         .select("*")
         .order("transaction_date", { ascending: false })
         .order("created_at", { ascending: false }),
+      supabase
+        .from("gallery_photos")
+        .select("*")
+        .order("created_at", { ascending: false }),
     ]);
 
     const loadedMatches = (matchesRes.data as Matchday[] | null) ?? [];
     setMatches(loadedMatches);
     setSquad((squadRes.data as SquadMember[] | null) ?? []);
     setLedger((ledgerRes.data as CashLedgerEntry[] | null) ?? []);
+    setGallery((galleryRes.data as GalleryPhoto[] | null) ?? []);
 
     const targetMatchId =
       preferredMatchId && loadedMatches.some((m) => m.id === preferredMatchId)
@@ -363,6 +410,25 @@ export default function AdminDashboardClient() {
     return { income, expense, balance: income - expense };
   }, [ledger]);
 
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => {
+      setMuted(isSoundMuted());
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, []);
+
+  const handleToggleMute = () => {
+    const nextMuted = !muted;
+    setMuted(nextMuted);
+    persistSoundMuted(nextMuted);
+    if (!nextMuted) playPopSound();
+  };
+
+  const handleSelectSection = (section: AdminSection) => {
+    playPopSound();
+    setActiveSection(section);
+  };
+
   // --- Payment Actions ---
   const handleQuickLunasi = async (p: PaymentWithMember) => {
     if (!supabase) return;
@@ -370,7 +436,7 @@ export default function AdminDashboardClient() {
       .from("payments")
       .update({
         amount_paid: p.amount_due,
-        payment_method: p.payment_method || "Transfer BCA",
+        payment_method: p.payment_method || "QRIS",
         updated_at: new Date().toISOString(),
       })
       .eq("id", p.id);
@@ -379,6 +445,7 @@ export default function AdminDashboardClient() {
       showToast(`Gagal melunasi: ${error.message}`);
       return;
     }
+    playWhistleSound();
     showToast(`${p.squad_members?.name ?? "Pemain"} ditandai Lunas`);
     await fetchPaymentsForMatch(p.match_id);
   };
@@ -427,6 +494,14 @@ export default function AdminDashboardClient() {
     if (error) {
       showToast(`Gagal menyimpan: ${error.message}`);
       return;
+    }
+
+    const prevStatus = getPaymentStatus(p.amount_paid, p.amount_due);
+    const nextStatus = getPaymentStatus(nextPaid, numericDue);
+    if (nextStatus === "lunas" && prevStatus !== "lunas") {
+      playWhistleSound();
+    } else {
+      playSuccessSound();
     }
 
     setPaymentModal((prev) => ({ ...prev, open: false }));
@@ -495,38 +570,104 @@ export default function AdminDashboardClient() {
       is_active: squadModal.is_active,
     };
 
-    const { error } = squadModal.editing
-      ? await supabase
-          .from("squad_members")
-          .update(payload)
-          .eq("id", squadModal.editing.id)
-      : await supabase.from("squad_members").insert(payload);
+    let savedMemberId: string | null = squadModal.editing?.id ?? null;
 
-    if (error) {
-      showToast(`Gagal menyimpan pemain: ${error.message}`);
-      return;
+    if (squadModal.editing) {
+      const { error } = await supabase
+        .from("squad_members")
+        .update(payload)
+        .eq("id", squadModal.editing.id);
+      if (error) {
+        showToast(`Gagal menyimpan pemain: ${error.message}`);
+        return;
+      }
+    } else {
+      const { data: insertedMember, error } = await supabase
+        .from("squad_members")
+        .insert(payload)
+        .select("id")
+        .single();
+      if (error || !insertedMember) {
+        showToast(
+          `Gagal menambah pemain: ${error?.message ?? "Unknown error"}`
+        );
+        return;
+      }
+      savedMemberId = (insertedMember as { id: string }).id;
     }
 
+    // Sinkronisasi otomatis ke tagihan matchday aktif (status !== 'completed')
+    let syncedCount = 0;
+    if (savedMemberId && payload.is_active) {
+      const openMatches = matches.filter((m) => m.status !== "completed");
+      for (const m of openMatches) {
+        const { error: payErr } = await supabase.from("payments").upsert(
+          {
+            match_id: m.id,
+            member_id: savedMemberId,
+            amount_due: m.fee_per_player,
+            amount_paid: 0,
+          },
+          { onConflict: "match_id,member_id", ignoreDuplicates: true }
+        );
+        if (!payErr) {
+          syncedCount++;
+          // Perbarui target_amount agar sesuai total tagihan matchday
+          const { count } = await supabase
+            .from("payments")
+            .select("id", { count: "exact", head: true })
+            .eq("match_id", m.id);
+          if (typeof count === "number") {
+            await supabase
+              .from("matches")
+              .update({ target_amount: count * m.fee_per_player })
+              .eq("id", m.id);
+          }
+        }
+      }
+    }
+
+    playSuccessSound();
     setSquadModal((prev) => ({ ...prev, open: false }));
     showToast(
       squadModal.editing
         ? "Data pemain diperbarui"
-        : "Pemain baru ditambahkan ke skuad"
+        : syncedCount > 0
+          ? `Pemain ditambahkan & masuk tagihan ${syncedCount} matchday aktif`
+          : "Pemain baru ditambahkan ke skuad"
     );
     await fetchAllData(selectedMatchId);
   };
 
   const handleDeleteSquad = async (member: SquadMember) => {
     if (!supabase) return;
-    if (!window.confirm(`Hapus ${member.name} dari daftar skuad?`)) return;
+    if (
+      !window.confirm(
+        `Hapus ${member.name} dari daftar skuad? Catatan tagihan/pembayaran terkait pemain ini juga akan dihapus.`
+      )
+    )
+      return;
+
+    // Hapus relasi payments terlebih dahulu agar aman dari constraint FK
+    const { error: payErr } = await supabase
+      .from("payments")
+      .delete()
+      .eq("member_id", member.id);
+    if (payErr) {
+      showToast(`Gagal menghapus tagihan pemain: ${payErr.message}`);
+      return;
+    }
+
     const { error } = await supabase
       .from("squad_members")
       .delete()
       .eq("id", member.id);
     if (error) {
-      showToast(`Gagal menghapus: ${error.message}`);
+      showToast(`Gagal menghapus pemain: ${error.message}`);
       return;
     }
+
+    playSuccessSound();
     showToast(`${member.name} dihapus dari skuad`);
     await fetchAllData(selectedMatchId);
   };
@@ -666,13 +807,27 @@ export default function AdminDashboardClient() {
     )
       return;
 
+    const { error: payErr } = await supabase
+      .from("payments")
+      .delete()
+      .eq("match_id", m.id);
+    if (payErr) {
+      showToast(`Gagal menghapus tagihan matchday: ${payErr.message}`);
+      return;
+    }
+
     const { error } = await supabase.from("matches").delete().eq("id", m.id);
     if (error) {
       showToast(`Gagal menghapus matchday: ${error.message}`);
       return;
     }
+    playSuccessSound();
     showToast(`Matchday #${m.match_number} dihapus`);
-    await fetchAllData();
+    const nextMatch = matches.find((item) => item.id !== m.id);
+    if (selectedMatchId === m.id) {
+      setSelectedMatchId(nextMatch?.id ?? "");
+    }
+    await fetchAllData(nextMatch?.id);
   };
 
   // --- Cash Ledger CRUD ---
@@ -727,6 +882,7 @@ export default function AdminDashboardClient() {
       return;
     }
 
+    playSuccessSound();
     setLedgerModal((prev) => ({ ...prev, open: false }));
     showToast("Mutasi kas berhasil disimpan");
     await fetchAllData(selectedMatchId);
@@ -743,7 +899,141 @@ export default function AdminDashboardClient() {
       showToast(`Gagal menghapus: ${error.message}`);
       return;
     }
+    playSuccessSound();
     showToast("Catatan kas dihapus");
+    await fetchAllData(selectedMatchId);
+  };
+
+  // --- Gallery CRUD ---
+  const openNewGalleryModal = () => {
+    setGalleryModal({
+      open: true,
+      editing: null,
+      title: "",
+      caption: "",
+      category: "matchday",
+      file: null,
+      previewUrl: "",
+      uploading: false,
+    });
+  };
+
+  const openEditGalleryModal = (photo: GalleryPhoto) => {
+    setGalleryModal({
+      open: true,
+      editing: photo,
+      title: photo.title,
+      caption: photo.caption ?? "",
+      category: photo.category,
+      file: null,
+      previewUrl: photo.image_url,
+      uploading: false,
+    });
+  };
+
+  const handleSaveGallery = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+
+    if (galleryModal.editing) {
+      setGalleryModal((prev) => ({ ...prev, uploading: true }));
+      const { error } = await supabase
+        .from("gallery_photos")
+        .update({
+          title: galleryModal.title.trim(),
+          caption: galleryModal.caption.trim() || null,
+          category: galleryModal.category,
+        })
+        .eq("id", galleryModal.editing.id);
+
+      setGalleryModal((prev) => ({ ...prev, uploading: false }));
+      if (error) {
+        showToast(`Gagal memperbarui foto: ${error.message}`);
+        return;
+      }
+      playSuccessSound();
+      setGalleryModal((prev) => ({ ...prev, open: false }));
+      showToast("Info foto galeri diperbarui");
+      await fetchAllData(selectedMatchId);
+      return;
+    }
+
+    if (!galleryModal.file) {
+      showToast("Pilih file foto terlebih dahulu");
+      return;
+    }
+
+    try {
+      setGalleryModal((prev) => ({ ...prev, uploading: true }));
+      const compressedBlob = await compressImageForUpload(galleryModal.file);
+      const fileName = `rambo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+
+      const { error: uploadError } = await supabase.storage
+        .from("rambo-gallery")
+        .upload(fileName, compressedBlob, {
+          contentType: "image/jpeg",
+          cacheControl: "3600",
+          upsert: false,
+        });
+
+      if (uploadError) {
+        throw new Error(uploadError.message);
+      }
+
+      const { data: publicData } = supabase.storage
+        .from("rambo-gallery")
+        .getPublicUrl(fileName);
+
+      const { error: insertError } = await supabase
+        .from("gallery_photos")
+        .insert({
+          title: galleryModal.title.trim(),
+          caption: galleryModal.caption.trim() || null,
+          category: galleryModal.category,
+          image_url: publicData.publicUrl,
+        });
+
+      if (insertError) {
+        throw new Error(insertError.message);
+      }
+
+      playSuccessSound();
+      setGalleryModal((prev) => ({ ...prev, open: false, uploading: false }));
+      showToast("Foto berhasil diunggah ke Lensa Rambo!");
+      await fetchAllData(selectedMatchId);
+    } catch (err) {
+      setGalleryModal((prev) => ({ ...prev, uploading: false }));
+      showToast(
+        err instanceof Error ? err.message : "Gagal mengunggah foto galeri"
+      );
+    }
+  };
+
+  const handleDeleteGallery = async (photo: GalleryPhoto) => {
+    if (!supabase) return;
+    if (!window.confirm(`Hapus foto "${photo.title}" dari galeri?`)) return;
+
+    const { error } = await supabase
+      .from("gallery_photos")
+      .delete()
+      .eq("id", photo.id);
+
+    if (error) {
+      showToast(`Gagal menghapus foto: ${error.message}`);
+      return;
+    }
+
+    const marker = "/rambo-gallery/";
+    const idx = photo.image_url.indexOf(marker);
+    if (idx !== -1) {
+      const storagePath = decodeURIComponent(
+        photo.image_url.slice(idx + marker.length)
+      );
+      await supabase.storage.from("rambo-gallery").remove([storagePath]);
+    }
+
+    playSuccessSound();
+    showToast("Foto dihapus dari galeri");
     await fetchAllData(selectedMatchId);
   };
 
@@ -888,6 +1178,12 @@ export default function AdminDashboardClient() {
                 },
                 { id: "jadwal", label: "Jadwal Matchday", icon: Calendar },
                 { id: "riwayat", label: "Riwayat Kas", icon: ReceiptText },
+                {
+                  id: "galeri",
+                  label: "Kelola Galeri",
+                  icon: Camera,
+                  badge: gallery.length,
+                },
               ] as const
             ).map((item) => {
               const Icon = item.icon;
@@ -896,7 +1192,7 @@ export default function AdminDashboardClient() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveSection(item.id)}
+                  onClick={() => handleSelectSection(item.id)}
                   className={`flex items-center justify-between gap-gutter-sm px-gutter-md py-gutter-sm rounded text-left transition-colors duration-120 cursor-pointer ${
                     active
                       ? "bg-light-surface-container-low text-light-primary border border-light-outline-variant"
@@ -977,6 +1273,7 @@ export default function AdminDashboardClient() {
                     {activeSection === "skuad" && "Manajemen Anggota Skuad"}
                     {activeSection === "jadwal" && "Manajemen Jadwal Matchday"}
                     {activeSection === "riwayat" && "Buku Kas Tim (Ledger)"}
+                    {activeSection === "galeri" && "Kelola Galeri Lensa Rambo"}
                   </h1>
                   <p className="font-body text-[12px] text-light-on-surface-variant">
                     {selectedMatch
@@ -1021,6 +1318,26 @@ export default function AdminDashboardClient() {
 
                 <button
                   type="button"
+                  onClick={handleToggleMute}
+                  aria-label={muted ? "Aktifkan suara" : "Bisukan suara"}
+                  className={`inline-flex items-center gap-1.5 px-3 py-gutter-sm rounded border font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
+                    muted
+                      ? "bg-light-surface-variant border-light-outline-variant text-light-on-surface-variant"
+                      : "bg-light-surface-container-low border-light-outline-variant text-light-primary hover:bg-light-surface-container"
+                  }`}
+                >
+                  {muted ? (
+                    <VolumeX className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Volume2 className="w-4 h-4" aria-hidden="true" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {muted ? "Suara Off" : "Suara On"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={openNewMatchModal}
                   className="inline-flex items-center gap-gutter-xs bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant hover:bg-light-surface-container-low px-gutter-md py-gutter-sm rounded font-label text-[13px] font-semibold transition-colors duration-120 cursor-pointer"
                 >
@@ -1042,7 +1359,7 @@ export default function AdminDashboardClient() {
             {/* Mobile Nav Tabs */}
             <nav
               aria-label="Navigasi mobile admin"
-              className="grid grid-cols-4 gap-1 p-1 bg-light-surface-variant rounded-lg lg:hidden"
+              className="grid grid-cols-5 gap-1 p-1 bg-light-surface-variant rounded-lg lg:hidden"
             >
               {(
                 [
@@ -1050,12 +1367,13 @@ export default function AdminDashboardClient() {
                   { id: "skuad", label: "Skuad" },
                   { id: "jadwal", label: "Jadwal" },
                   { id: "riwayat", label: "Buku Kas" },
+                  { id: "galeri", label: "Galeri" },
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveSection(tab.id)}
+                  onClick={() => handleSelectSection(tab.id)}
                   className={`py-1.5 px-2 rounded text-[12px] font-semibold transition-colors cursor-pointer ${
                     activeSection === tab.id
                       ? "bg-light-surface-container-lowest text-light-primary"
@@ -1715,9 +2033,238 @@ export default function AdminDashboardClient() {
                 </div>
               </section>
             )}
+
+            {/* SECTION 5: KELOLA GALERI (LENSA RAMBO CRUD) */}
+            {activeSection === "galeri" && (
+              <section className="flex flex-col gap-gutter-md">
+                <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+                  <p className="text-[14px] text-light-on-surface-variant">
+                    Unggah foto matchday, foto bersama skuad, dan momen seru
+                    Rambo FC ({gallery.length} foto tersimpan).
+                  </p>
+                  <button
+                    type="button"
+                    onClick={openNewGalleryModal}
+                    className="inline-flex items-center gap-1.5 bg-light-primary text-light-on-primary hover:bg-light-primary-container px-gutter-md py-gutter-sm rounded font-label text-[13px] font-semibold cursor-pointer"
+                  >
+                    <ImagePlus className="w-4 h-4" />
+                    Unggah Foto
+                  </button>
+                </div>
+
+                {gallery.length === 0 ? (
+                  <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-xl flex flex-col items-center justify-center text-center gap-gutter-sm">
+                    <span className="w-12 h-12 rounded-full bg-light-surface-container-low text-light-primary flex items-center justify-center">
+                      <Camera className="w-5 h-5" />
+                    </span>
+                    <p className="font-title text-[14px] font-semibold text-light-on-surface">
+                      Belum Ada Foto di Galeri
+                    </p>
+                    <p className="text-[12px] text-light-on-surface-variant max-w-xs">
+                      Klik tombol &quot;Unggah Foto&quot; untuk menambahkan foto
+                      langsung dari HP atau laptop.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-gutter-md">
+                    {gallery.map((photo) => (
+                      <article
+                        key={photo.id}
+                        className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden flex flex-col justify-between"
+                      >
+                        <div>
+                          <div className="relative aspect-[4/3] bg-light-surface-variant">
+                            <img
+                              src={photo.image_url}
+                              alt={photo.title}
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-light-on-surface/75 text-white text-[10px] font-semibold">
+                              {GALLERY_CATEGORY_LABELS[photo.category] ??
+                                photo.category}
+                            </span>
+                          </div>
+                          <div className="p-gutter-md">
+                            <h3 className="font-title text-[14px] font-semibold text-light-on-surface line-clamp-1">
+                              {photo.title}
+                            </h3>
+                            {photo.caption && (
+                              <p className="text-[12px] text-light-on-surface-variant mt-1 line-clamp-2">
+                                {photo.caption}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <div className="px-gutter-md py-gutter-sm border-t border-light-outline-variant flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditGalleryModal(photo)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-outline-variant text-[12px] font-semibold text-light-on-surface-variant hover:text-light-primary cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteGallery(photo)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-outline-variant text-[12px] font-semibold text-light-error hover:bg-light-error-container cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Hapus
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
           </div>
         </main>
       </div>
+
+      {/* Gallery Upload / Edit Modal */}
+      {galleryModal.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-gutter-md bg-light-on-surface/40">
+          <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl w-full max-w-md p-gutter-lg flex flex-col gap-gutter-md">
+            <div className="flex items-center justify-between">
+              <h2 className="font-headline text-[18px] font-bold">
+                {galleryModal.editing
+                  ? "Edit Info Foto Galeri"
+                  : "Unggah Foto ke Lensa Rambo"}
+              </h2>
+              <button
+                type="button"
+                onClick={() =>
+                  setGalleryModal((prev) => ({ ...prev, open: false }))
+                }
+                className="p-1.5 rounded text-light-on-surface-variant cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveGallery}
+              className="flex flex-col gap-gutter-md"
+            >
+              {!galleryModal.editing && (
+                <div>
+                  <label className="block font-label text-[12px] font-semibold mb-1">
+                    Pilih Foto (Otomatis dikompres)
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    required
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] ?? null;
+                      const previewUrl = file ? URL.createObjectURL(file) : "";
+                      setGalleryModal((prev) => ({
+                        ...prev,
+                        file,
+                        previewUrl,
+                      }));
+                    }}
+                    className="w-full text-[13px] file:mr-3 file:py-1.5 file:px-3 file:rounded file:border-0 file:bg-light-surface-container-low file:text-light-primary file:font-semibold"
+                  />
+                </div>
+              )}
+
+              {galleryModal.previewUrl && (
+                <div className="rounded-lg overflow-hidden border border-light-outline-variant bg-light-surface-variant max-h-48 flex items-center justify-center">
+                  <img
+                    src={galleryModal.previewUrl}
+                    alt="Preview foto"
+                    className="w-full max-h-48 object-cover"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block font-label text-[12px] font-semibold mb-1">
+                  Judul Foto
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={galleryModal.title}
+                  onChange={(e) =>
+                    setGalleryModal((prev) => ({
+                      ...prev,
+                      title: e.target.value,
+                    }))
+                  }
+                  placeholder="Contoh: Kemenangan Matchday #12"
+                  className="w-full px-3 py-2 border border-light-outline-variant rounded text-[14px]"
+                />
+              </div>
+
+              <div>
+                <label className="block font-label text-[12px] font-semibold mb-1">
+                  Kategori
+                </label>
+                <select
+                  value={galleryModal.category}
+                  onChange={(e) =>
+                    setGalleryModal((prev) => ({
+                      ...prev,
+                      category: e.target.value as GalleryCategory,
+                    }))
+                  }
+                  className="w-full px-3 py-2 border border-light-outline-variant rounded text-[14px]"
+                >
+                  <option value="matchday">Aksi Lapangan (Matchday)</option>
+                  <option value="squad">Foto Bersama (Squad)</option>
+                  <option value="fun">Momen Seru (Fun)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-label text-[12px] font-semibold mb-1">
+                  Caption (Opsional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={galleryModal.caption}
+                  onChange={(e) =>
+                    setGalleryModal((prev) => ({
+                      ...prev,
+                      caption: e.target.value,
+                    }))
+                  }
+                  placeholder="Cerita singkat di balik foto ini..."
+                  className="w-full px-3 py-2 border border-light-outline-variant rounded text-[14px]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-gutter-sm pt-2">
+                <button
+                  type="button"
+                  disabled={galleryModal.uploading}
+                  onClick={() =>
+                    setGalleryModal((prev) => ({ ...prev, open: false }))
+                  }
+                  className="px-4 py-2 rounded border border-light-outline-variant text-[13px] font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={galleryModal.uploading}
+                  className="px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container disabled:opacity-50 text-[13px] font-semibold cursor-pointer"
+                >
+                  {galleryModal.uploading
+                    ? "Mengunggah..."
+                    : galleryModal.editing
+                      ? "Simpan Perubahan"
+                      : "Unggah Foto"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toast && (

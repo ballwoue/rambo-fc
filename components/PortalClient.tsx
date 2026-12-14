@@ -6,7 +6,10 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Calendar,
+  Camera,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   Lock,
@@ -16,12 +19,21 @@ import {
   Search,
   Shield,
   Users,
+  Volume2,
+  VolumeX,
   Wallet,
   X,
 } from "lucide-react";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import {
+  isSoundMuted,
+  playPopSound,
+  setSoundMuted as persistSoundMuted,
+} from "@/lib/sound";
+import {
   type CashLedgerEntry,
+  type GalleryCategory,
+  type GalleryPhoto,
   type Matchday,
   type PaymentStatus,
   type PaymentWithMember,
@@ -34,8 +46,15 @@ import {
   getPaymentStatus,
 } from "@/lib/types";
 
-type PortalTab = "kas" | "jadwal" | "skuad" | "laporan";
+type PortalTab = "kas" | "jadwal" | "skuad" | "laporan" | "galeri";
 type StatusFilter = "all" | PaymentStatus;
+type GalleryFilter = "all" | GalleryCategory;
+
+const GALLERY_CATEGORY_LABELS: Record<GalleryCategory, string> = {
+  squad: "Foto Bersama",
+  matchday: "Aksi Lapangan",
+  fun: "Momen Seru",
+};
 
 export default function PortalClient() {
   const [activeTab, setActiveTab] = useState<PortalTab>("kas");
@@ -44,14 +63,18 @@ export default function PortalClient() {
   const [payments, setPayments] = useState<PaymentWithMember[]>([]);
   const [squad, setSquad] = useState<SquadMember[]>([]);
   const [ledger, setLedger] = useState<CashLedgerEntry[]>([]);
+  const [gallery, setGallery] = useState<GalleryPhoto[]>([]);
   const [loading, setLoading] = useState(Boolean(supabase));
   const [realtimeConnected, setRealtimeConnected] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [posFilter, setPosFilter] = useState<string>("all");
+  const [galleryFilter, setGalleryFilter] = useState<GalleryFilter>("all");
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [copiedNmid, setCopiedNmid] = useState(false);
   const [qrisModalOpen, setQrisModalOpen] = useState(false);
+  const [muted, setMuted] = useState(false);
 
   const fetchAllData = useCallback(async (preferredMatchId?: string) => {
     if (!supabase) {
@@ -59,7 +82,7 @@ export default function PortalClient() {
       return;
     }
 
-    const [matchesRes, squadRes, ledgerRes] = await Promise.all([
+    const [matchesRes, squadRes, ledgerRes, galleryRes] = await Promise.all([
       supabase
         .from("matches")
         .select("*")
@@ -74,12 +97,17 @@ export default function PortalClient() {
         .select("*")
         .order("transaction_date", { ascending: false })
         .order("created_at", { ascending: false }),
+      supabase
+        .from("gallery_photos")
+        .select("*")
+        .order("created_at", { ascending: false }),
     ]);
 
     const loadedMatches = (matchesRes.data as Matchday[] | null) ?? [];
     setMatches(loadedMatches);
     setSquad((squadRes.data as SquadMember[] | null) ?? []);
     setLedger((ledgerRes.data as CashLedgerEntry[] | null) ?? []);
+    setGallery((galleryRes.data as GalleryPhoto[] | null) ?? []);
 
     const activeId =
       preferredMatchId && loadedMatches.some((m) => m.id === preferredMatchId)
@@ -169,6 +197,13 @@ export default function PortalClient() {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "cash_ledger" },
+        () => {
+          fetchAllData(selectedMatchId);
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "gallery_photos" },
         () => {
           fetchAllData(selectedMatchId);
         }
@@ -272,6 +307,55 @@ export default function PortalClient() {
     };
   }, [ledger]);
 
+  const filteredGallery = useMemo(() => {
+    if (galleryFilter === "all") return gallery;
+    return gallery.filter((item) => item.category === galleryFilter);
+  }, [gallery, galleryFilter]);
+
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => {
+      setMuted(isSoundMuted());
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, []);
+
+  useEffect(() => {
+    if (lightboxIndex === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setLightboxIndex(null);
+      } else if (e.key === "ArrowLeft") {
+        setLightboxIndex((prev) =>
+          prev === null || filteredGallery.length === 0
+            ? null
+            : (prev - 1 + filteredGallery.length) % filteredGallery.length
+        );
+      } else if (e.key === "ArrowRight") {
+        setLightboxIndex((prev) =>
+          prev === null || filteredGallery.length === 0
+            ? null
+            : (prev + 1) % filteredGallery.length
+        );
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxIndex, filteredGallery.length]);
+
+  const handleToggleMute = () => {
+    const nextMuted = !muted;
+    setMuted(nextMuted);
+    persistSoundMuted(nextMuted);
+    if (!nextMuted) {
+      playPopSound();
+    }
+  };
+
+  const handleSelectTab = (tab: PortalTab) => {
+    playPopSound();
+    setActiveTab(tab);
+  };
+
   const handleCopyNmid = async () => {
     try {
       await navigator.clipboard.writeText(TREASURER_INFO.nmid);
@@ -318,14 +402,37 @@ export default function PortalClient() {
               </div>
             </div>
 
-            {/* Subtle Admin Login Link */}
-            <Link
-              href="/admin"
-              className="inline-flex items-center gap-gutter-xs text-light-on-surface-variant hover:text-light-primary font-label text-[12px] font-semibold transition-colors duration-120"
-            >
-              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Admin Login</span>
-            </Link>
+            {/* Right Header Controls: Sound Toggle + Admin Login */}
+            <div className="flex items-center gap-gutter-sm">
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                aria-label={muted ? "Aktifkan suara" : "Bisukan suara"}
+                title={muted ? "Suara Off (Klik untuk aktifkan)" : "Suara On"}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
+                  muted
+                    ? "bg-light-surface-variant border-light-outline-variant text-light-on-surface-variant"
+                    : "bg-light-surface-container-low border-light-outline-variant text-light-primary hover:bg-light-surface-container"
+                }`}
+              >
+                {muted ? (
+                  <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline">
+                  {muted ? "Suara Off" : "Suara On"}
+                </span>
+              </button>
+
+              <Link
+                href="/admin"
+                className="inline-flex items-center gap-gutter-xs text-light-on-surface-variant hover:text-light-primary font-label text-[12px] font-semibold transition-colors duration-120"
+              >
+                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Admin Login</span>
+              </Link>
+            </div>
           </div>
 
           {/* Matchday Selector Dropdown */}
@@ -353,7 +460,7 @@ export default function PortalClient() {
           {/* Desktop Segmented Navigation Tabs */}
           <nav
             aria-label="Navigasi portal desktop"
-            className="hidden md:grid md:grid-cols-4 gap-gutter-xs p-gutter-xs bg-light-surface-variant rounded-lg"
+            className="hidden md:grid md:grid-cols-5 gap-gutter-xs p-gutter-xs bg-light-surface-variant rounded-lg"
           >
             {(
               [
@@ -365,6 +472,7 @@ export default function PortalClient() {
                   icon: Users,
                 },
                 { id: "laporan", label: "Transparansi Kas", icon: ReceiptText },
+                { id: "galeri", label: "Lensa Rambo", icon: Camera },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -373,7 +481,7 @@ export default function PortalClient() {
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => handleSelectTab(tab.id)}
                   aria-current={isActive ? "page" : undefined}
                   className={`flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-sm rounded font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
                     isActive
@@ -451,7 +559,10 @@ export default function PortalClient() {
                     <div className="flex flex-wrap items-center gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant">
                       <button
                         type="button"
-                        onClick={() => setQrisModalOpen(true)}
+                        onClick={() => {
+                          playPopSound();
+                          setQrisModalOpen(true);
+                        }}
                         className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-sm bg-light-primary text-light-on-primary hover:bg-light-primary-container px-gutter-md py-gutter-sm rounded font-label text-[14px] font-semibold transition-colors duration-120 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2"
                       >
                         <QrCode className="w-4 h-4" aria-hidden="true" />
@@ -1073,6 +1184,108 @@ export default function PortalClient() {
                   </div>
                 </div>
               )}
+
+              {/* TAB 5: LENSA RAMBO (GALERI TIM) */}
+              {activeTab === "galeri" && (
+                <div className="flex flex-col gap-gutter-md">
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <h2 className="font-headline text-[18px] font-bold text-light-on-surface">
+                      Lensa Rambo FC
+                    </h2>
+                    <span className="font-label text-[12px] font-semibold text-light-primary bg-light-surface-container-low px-gutter-sm py-gutter-xs rounded-full tabular-nums">
+                      {gallery.length} Foto
+                    </span>
+                  </div>
+
+                  {/* Filter Kategori Galeri */}
+                  <div
+                    className="flex flex-wrap items-center gap-gutter-xs"
+                    role="tablist"
+                    aria-label="Filter kategori galeri"
+                  >
+                    {(
+                      [
+                        { id: "all", label: "Semua" },
+                        { id: "squad", label: "Foto Bersama" },
+                        { id: "matchday", label: "Aksi Lapangan" },
+                        { id: "fun", label: "Momen Seru" },
+                      ] as const
+                    ).map((cat) => {
+                      const active = galleryFilter === cat.id;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => {
+                            playPopSound();
+                            setGalleryFilter(cat.id);
+                          }}
+                          className={`px-gutter-md py-gutter-xs rounded-full font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
+                            active
+                              ? "bg-light-primary text-light-on-primary"
+                              : "bg-light-surface-container-lowest text-light-on-surface-variant border border-light-outline-variant hover:bg-light-surface-container-low"
+                          }`}
+                        >
+                          {cat.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {filteredGallery.length === 0 ? (
+                    <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-xl flex flex-col items-center justify-center text-center gap-gutter-sm">
+                      <span className="w-12 h-12 rounded-full bg-light-surface-container-low text-light-primary flex items-center justify-center">
+                        <Camera className="w-5 h-5" aria-hidden="true" />
+                      </span>
+                      <p className="font-title text-[14px] font-semibold text-light-on-surface">
+                        {gallery.length === 0
+                          ? "Galeri Lensa Rambo Masih Kosong"
+                          : "Belum Ada Foto di Kategori Ini"}
+                      </p>
+                      <p className="font-body text-[12px] text-light-on-surface-variant max-w-xs">
+                        Momen kebersamaan dan aksi lapangan Rambo FC akan tampil
+                        di sini setelah diunggah admin.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-gutter-md">
+                      {filteredGallery.map((photo, index) => (
+                        <button
+                          key={photo.id}
+                          type="button"
+                          onClick={() => {
+                            playPopSound();
+                            setLightboxIndex(index);
+                          }}
+                          className="group text-left bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden hover:border-light-primary transition-all duration-150 cursor-pointer flex flex-col"
+                        >
+                          <div className="relative aspect-[4/3] w-full bg-light-surface-variant overflow-hidden">
+                            <img
+                              src={photo.image_url}
+                              alt={photo.title}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            />
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-light-on-surface/75 text-white text-[10px] font-semibold backdrop-blur-xs">
+                              {GALLERY_CATEGORY_LABELS[photo.category] ??
+                                photo.category}
+                            </span>
+                          </div>
+                          <div className="p-gutter-sm flex flex-col gap-1">
+                            <p className="font-title text-[13px] font-semibold text-light-on-surface line-clamp-1">
+                              {photo.title}
+                            </p>
+                            {photo.caption && (
+                              <p className="font-body text-[11px] text-light-on-surface-variant line-clamp-2">
+                                {photo.caption}
+                              </p>
+                            )}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>
@@ -1142,18 +1355,101 @@ export default function PortalClient() {
         </div>
       )}
 
+      {/* Lightbox Foto Modal */}
+      {lightboxIndex !== null && filteredGallery[lightboxIndex] && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={filteredGallery[lightboxIndex].title}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center p-gutter-md bg-black/90"
+          onClick={() => setLightboxIndex(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxIndex(null)}
+            aria-label="Tutup lightbox"
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 text-white hover:bg-white/20 cursor-pointer"
+          >
+            <X className="w-6 h-6" />
+          </button>
+
+          <div
+            className="relative w-full max-w-4xl flex flex-col items-center gap-gutter-md"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="relative w-full flex items-center justify-center">
+              {filteredGallery.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playPopSound();
+                    setLightboxIndex(
+                      (lightboxIndex - 1 + filteredGallery.length) %
+                        filteredGallery.length
+                    );
+                  }}
+                  aria-label="Foto sebelumnya"
+                  className="absolute left-2 z-10 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 cursor-pointer"
+                >
+                  <ChevronLeft className="w-6 h-6" />
+                </button>
+              )}
+
+              <img
+                src={filteredGallery[lightboxIndex].image_url}
+                alt={filteredGallery[lightboxIndex].title}
+                className="max-h-[75vh] w-auto max-w-full object-contain rounded-lg"
+              />
+
+              {filteredGallery.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playPopSound();
+                    setLightboxIndex(
+                      (lightboxIndex + 1) % filteredGallery.length
+                    );
+                  }}
+                  aria-label="Foto berikutnya"
+                  className="absolute right-2 z-10 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 cursor-pointer"
+                >
+                  <ChevronRight className="w-6 h-6" />
+                </button>
+              )}
+            </div>
+
+            <div className="text-center text-white max-w-xl px-4">
+              <span className="inline-block px-2.5 py-0.5 rounded-full bg-light-primary text-white text-[11px] font-semibold mb-1">
+                {GALLERY_CATEGORY_LABELS[
+                  filteredGallery[lightboxIndex].category
+                ] ?? filteredGallery[lightboxIndex].category}
+              </span>
+              <h3 className="font-headline text-[18px] font-bold">
+                {filteredGallery[lightboxIndex].title}
+              </h3>
+              {filteredGallery[lightboxIndex].caption && (
+                <p className="font-body text-[13px] text-white/80 mt-1">
+                  {filteredGallery[lightboxIndex].caption}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mobile Pill-Shaped Bottom Navigation Bar */}
       <nav
         aria-label="Navigasi portal mobile"
-        className="md:hidden fixed bottom-4 left-4 right-4 z-40"
+        className="md:hidden fixed bottom-4 left-3 right-3 z-40"
       >
-        <div className="max-w-md mx-auto bg-light-surface-container-lowest border border-light-outline-variant rounded-full p-gutter-xs shadow-md grid grid-cols-4 gap-gutter-xs">
+        <div className="max-w-md mx-auto bg-light-surface-container-lowest border border-light-outline-variant rounded-full p-gutter-xs shadow-md grid grid-cols-5 gap-1">
           {(
             [
               { id: "kas", label: "Kas", icon: Wallet },
               { id: "jadwal", label: "Jadwal", icon: Calendar },
               { id: "skuad", label: "Skuad", icon: Users },
               { id: "laporan", label: "Laporan", icon: ReceiptText },
+              { id: "galeri", label: "Galeri", icon: Camera },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -1162,16 +1458,16 @@ export default function PortalClient() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => handleSelectTab(tab.id)}
                 aria-current={active ? "page" : undefined}
-                className={`flex flex-col items-center justify-center gap-gutter-xs py-gutter-xs px-gutter-xs rounded-full transition-colors duration-120 cursor-pointer ${
+                className={`flex flex-col items-center justify-center gap-0.5 py-gutter-xs px-1 rounded-full transition-colors duration-120 cursor-pointer ${
                   active
                     ? "bg-light-primary text-light-on-primary"
                     : "text-light-on-surface-variant hover:text-light-on-surface"
                 }`}
               >
                 <Icon className="w-4 h-4" aria-hidden="true" />
-                <span className="font-label text-[11px] font-semibold">
+                <span className="font-label text-[10px] font-semibold">
                   {tab.label}
                 </span>
               </button>
