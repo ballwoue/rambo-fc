@@ -14,6 +14,7 @@ import {
   Download,
   Lock,
   MapPin,
+  Music,
   QrCode,
   ReceiptText,
   Search,
@@ -34,6 +35,7 @@ import {
   type CashLedgerEntry,
   type GalleryCategory,
   type GalleryPhoto,
+  type GallerySettings,
   type Matchday,
   type PaymentStatus,
   type PaymentWithMember,
@@ -49,6 +51,14 @@ import {
 type PortalTab = "kas" | "jadwal" | "skuad" | "laporan" | "galeri";
 type StatusFilter = "all" | PaymentStatus;
 type GalleryFilter = "all" | GalleryCategory;
+type KasSortOption =
+  | "default"
+  | "name-asc"
+  | "name-desc"
+  | "paid-desc"
+  | "remaining-desc";
+type SkuadSortOption = "jersey" | "name-asc" | "position";
+type GallerySortOption = "newest" | "oldest" | "title-asc";
 
 const GALLERY_CATEGORY_LABELS: Record<GalleryCategory, string> = {
   squad: "Foto Bersama",
@@ -64,13 +74,20 @@ export default function PortalClient() {
   const [squad, setSquad] = useState<SquadMember[]>([]);
   const [ledger, setLedger] = useState<CashLedgerEntry[]>([]);
   const [gallery, setGallery] = useState<GalleryPhoto[]>([]);
+  const [gallerySettings, setGallerySettings] =
+    useState<GallerySettings | null>(null);
   const [loading, setLoading] = useState(Boolean(supabase));
   const [realtimeConnected, setRealtimeConnected] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [kasSort, setKasSort] = useState<KasSortOption>("default");
   const [posFilter, setPosFilter] = useState<string>("all");
+  const [skuadSearch, setSkuadSearch] = useState("");
+  const [skuadSort, setSkuadSort] = useState<SkuadSortOption>("jersey");
   const [galleryFilter, setGalleryFilter] = useState<GalleryFilter>("all");
+  const [gallerySearch, setGallerySearch] = useState("");
+  const [gallerySort, setGallerySort] = useState<GallerySortOption>("newest");
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [copiedNmid, setCopiedNmid] = useState(false);
   const [qrisModalOpen, setQrisModalOpen] = useState(false);
@@ -83,32 +100,39 @@ export default function PortalClient() {
       return;
     }
 
-    const [matchesRes, squadRes, ledgerRes, galleryRes] = await Promise.all([
-      supabase
-        .from("matches")
-        .select("*")
-        .order("match_number", { ascending: false }),
-      supabase
-        .from("squad_members")
-        .select("*")
-        .eq("is_active", true)
-        .order("jersey_number", { ascending: true }),
-      supabase
-        .from("cash_ledger")
-        .select("*")
-        .order("transaction_date", { ascending: false })
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("gallery_photos")
-        .select("*")
-        .order("created_at", { ascending: false }),
-    ]);
+    const [matchesRes, squadRes, ledgerRes, galleryRes, settingsRes] =
+      await Promise.all([
+        supabase
+          .from("matches")
+          .select("*")
+          .order("match_number", { ascending: false }),
+        supabase
+          .from("squad_members")
+          .select("*")
+          .eq("is_active", true)
+          .order("jersey_number", { ascending: true }),
+        supabase
+          .from("cash_ledger")
+          .select("*")
+          .order("transaction_date", { ascending: false })
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("gallery_photos")
+          .select("*")
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("gallery_settings")
+          .select("*")
+          .eq("id", 1)
+          .maybeSingle(),
+      ]);
 
     const loadedMatches = (matchesRes.data as Matchday[] | null) ?? [];
     setMatches(loadedMatches);
     setSquad((squadRes.data as SquadMember[] | null) ?? []);
     setLedger((ledgerRes.data as CashLedgerEntry[] | null) ?? []);
     setGallery((galleryRes.data as GalleryPhoto[] | null) ?? []);
+    setGallerySettings((settingsRes.data as GallerySettings | null) ?? null);
 
     const activeId =
       preferredMatchId && loadedMatches.some((m) => m.id === preferredMatchId)
@@ -209,6 +233,13 @@ export default function PortalClient() {
           fetchAllData(selectedMatchId);
         }
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "gallery_settings" },
+        () => {
+          fetchAllData(selectedMatchId);
+        }
+      )
       .subscribe((status) => {
         setRealtimeConnected(status === "SUBSCRIBED");
       });
@@ -277,7 +308,7 @@ export default function PortalClient() {
 
   const filteredPayments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return sortedPayments.filter((p) => {
+    const list = sortedPayments.filter((p) => {
       const st = getPaymentStatus(p.amount_paid, p.amount_due);
       const matchesStatus = statusFilter === "all" || st === statusFilter;
       const name = (p.squad_members?.name ?? "").toLowerCase();
@@ -285,14 +316,66 @@ export default function PortalClient() {
       const matchesQuery = !q || name.includes(q) || pos.includes(q);
       return matchesStatus && matchesQuery;
     });
-  }, [sortedPayments, statusFilter, searchQuery]);
+
+    const sorted = [...list];
+    if (kasSort === "default") {
+      sorted.sort(
+        (a, b) =>
+          (a.squad_members?.jersey_number ?? 99) -
+          (b.squad_members?.jersey_number ?? 99)
+      );
+    } else if (kasSort === "name-asc") {
+      sorted.sort((a, b) =>
+        (a.squad_members?.name ?? "").localeCompare(
+          b.squad_members?.name ?? "",
+          "id"
+        )
+      );
+    } else if (kasSort === "name-desc") {
+      sorted.sort((a, b) =>
+        (b.squad_members?.name ?? "").localeCompare(
+          a.squad_members?.name ?? "",
+          "id"
+        )
+      );
+    } else if (kasSort === "paid-desc") {
+      sorted.sort((a, b) => b.amount_paid - a.amount_paid);
+    } else if (kasSort === "remaining-desc") {
+      sorted.sort(
+        (a, b) =>
+          b.amount_due - b.amount_paid - (a.amount_due - a.amount_paid)
+      );
+    }
+    return sorted;
+  }, [sortedPayments, statusFilter, searchQuery, kasSort]);
 
   const filteredSquad = useMemo(() => {
-    if (posFilter === "all") return squad;
-    return squad.filter((m) =>
-      m.position.toLowerCase().includes(posFilter.toLowerCase())
-    );
-  }, [squad, posFilter]);
+    const q = skuadSearch.trim().toLowerCase();
+    const list = squad.filter((m) => {
+      const matchesPos =
+        posFilter === "all" ||
+        m.position.toLowerCase().includes(posFilter.toLowerCase());
+      const matchesQuery =
+        !q ||
+        m.name.toLowerCase().includes(q) ||
+        m.position.toLowerCase().includes(q);
+      return matchesPos && matchesQuery;
+    });
+
+    const sorted = [...list];
+    if (skuadSort === "jersey") {
+      sorted.sort((a, b) => a.jersey_number - b.jersey_number);
+    } else if (skuadSort === "name-asc") {
+      sorted.sort((a, b) => a.name.localeCompare(b.name, "id"));
+    } else if (skuadSort === "position") {
+      sorted.sort(
+        (a, b) =>
+          a.position.localeCompare(b.position, "id") ||
+          a.jersey_number - b.jersey_number
+      );
+    }
+    return sorted;
+  }, [squad, posFilter, skuadSearch, skuadSort]);
 
   const treasurySummary = useMemo(() => {
     let income = 0;
@@ -309,9 +392,35 @@ export default function PortalClient() {
   }, [ledger]);
 
   const filteredGallery = useMemo(() => {
-    if (galleryFilter === "all") return gallery;
-    return gallery.filter((item) => item.category === galleryFilter);
-  }, [gallery, galleryFilter]);
+    const q = gallerySearch.trim().toLowerCase();
+    const list = gallery.filter((item) => {
+      const matchesCat =
+        galleryFilter === "all" || item.category === galleryFilter;
+      const matchesQuery =
+        !q ||
+        item.title.toLowerCase().includes(q) ||
+        (item.caption ?? "").toLowerCase().includes(q);
+      return matchesCat && matchesQuery;
+    });
+
+    const sorted = [...list];
+    if (gallerySort === "newest") {
+      sorted.sort(
+        (a, b) =>
+          new Date(b.created_at ?? 0).getTime() -
+          new Date(a.created_at ?? 0).getTime()
+      );
+    } else if (gallerySort === "oldest") {
+      sorted.sort(
+        (a, b) =>
+          new Date(a.created_at ?? 0).getTime() -
+          new Date(b.created_at ?? 0).getTime()
+      );
+    } else if (gallerySort === "title-asc") {
+      sorted.sort((a, b) => a.title.localeCompare(b.title, "id"));
+    }
+    return sorted;
+  }, [gallery, galleryFilter, gallerySearch, gallerySort]);
 
   useEffect(() => {
     if (lightboxIndex === null) return;
@@ -638,19 +747,39 @@ export default function PortalClient() {
                     className="flex flex-col gap-gutter-md"
                   >
                     <div className="flex flex-col gap-gutter-sm">
-                      <div className="relative w-full">
-                        <Search
-                          className="w-4 h-4 text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                          aria-hidden="true"
-                        />
-                        <input
-                          type="search"
-                          value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
-                          placeholder="Cari nama pemain..."
-                          aria-label="Cari nama pemain"
-                          className="w-full pl-10 pr-gutter-md py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[14px] text-light-on-surface placeholder:text-light-on-surface-variant focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus:border-light-primary"
-                        />
+                      <div className="flex flex-col sm:flex-row gap-gutter-sm">
+                        <div className="relative flex-1">
+                          <Search
+                            className="w-4 h-4 text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                            aria-hidden="true"
+                          />
+                          <input
+                            type="search"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Cari nama pemain..."
+                            aria-label="Cari nama pemain"
+                            className="w-full pl-10 pr-gutter-md py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[14px] text-light-on-surface placeholder:text-light-on-surface-variant focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus:border-light-primary"
+                          />
+                        </div>
+                        <select
+                          value={kasSort}
+                          onChange={(e) =>
+                            setKasSort(e.target.value as KasSortOption)
+                          }
+                          aria-label="Urutkan daftar iuran"
+                          className="sm:w-56 px-gutter-sm py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[13px] font-semibold text-light-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+                        >
+                          <option value="default">Urutkan: Nomor Punggung</option>
+                          <option value="name-asc">Nama Pemain (A–Z)</option>
+                          <option value="name-desc">Nama Pemain (Z–A)</option>
+                          <option value="paid-desc">
+                            Tagihan Terlunas (Terbesar)
+                          </option>
+                          <option value="remaining-desc">
+                            Sisa Tagihan Terbanyak
+                          </option>
+                        </select>
                       </div>
 
                       <div
@@ -971,6 +1100,35 @@ export default function PortalClient() {
                     </span>
                   </div>
 
+                  <div className="flex flex-col sm:flex-row gap-gutter-sm">
+                    <div className="relative flex-1">
+                      <Search
+                        className="w-4 h-4 text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={skuadSearch}
+                        onChange={(e) => setSkuadSearch(e.target.value)}
+                        placeholder="Cari nama atau posisi (GK, Anchor, Flank, Pivot)..."
+                        aria-label="Cari anggota skuad"
+                        className="w-full pl-10 pr-gutter-md py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[14px] text-light-on-surface placeholder:text-light-on-surface-variant focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus:border-light-primary"
+                      />
+                    </div>
+                    <select
+                      value={skuadSort}
+                      onChange={(e) =>
+                        setSkuadSort(e.target.value as SkuadSortOption)
+                      }
+                      aria-label="Urutkan daftar skuad"
+                      className="sm:w-52 px-gutter-sm py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[13px] font-semibold text-light-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+                    >
+                      <option value="jersey">Urutkan: Nomor Punggung</option>
+                      <option value="name-asc">Nama (A–Z)</option>
+                      <option value="position">Posisi</option>
+                    </select>
+                  </div>
+
                   <div
                     className="flex flex-wrap items-center gap-gutter-xs"
                     role="tablist"
@@ -1178,6 +1336,36 @@ export default function PortalClient() {
                     </span>
                   </div>
 
+                  {/* Search & Sort Galeri */}
+                  <div className="flex flex-col sm:flex-row gap-gutter-sm">
+                    <div className="relative flex-1">
+                      <Search
+                        className="w-4 h-4 text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={gallerySearch}
+                        onChange={(e) => setGallerySearch(e.target.value)}
+                        placeholder="Cari judul atau keterangan foto..."
+                        aria-label="Cari foto galeri"
+                        className="w-full pl-10 pr-gutter-md py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[14px] text-light-on-surface placeholder:text-light-on-surface-variant focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus:border-light-primary"
+                      />
+                    </div>
+                    <select
+                      value={gallerySort}
+                      onChange={(e) =>
+                        setGallerySort(e.target.value as GallerySortOption)
+                      }
+                      aria-label="Urutkan galeri"
+                      className="sm:w-48 px-gutter-sm py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[13px] font-semibold text-light-on-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+                    >
+                      <option value="newest">Terbaru (Newest)</option>
+                      <option value="oldest">Terlama (Oldest)</option>
+                      <option value="title-asc">Judul (A–Z)</option>
+                    </select>
+                  </div>
+
                   {/* Filter Kategori Galeri & Kontrol Suara Lensa Rambo */}
                   <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
                     <div
@@ -1214,23 +1402,34 @@ export default function PortalClient() {
                       })}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleToggleGallerySound}
-                      aria-pressed={soundEnabled}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
-                        soundEnabled
-                          ? "bg-light-primary text-light-on-primary border-light-primary hover:bg-light-primary-container"
-                          : "bg-light-surface-container-lowest text-light-on-surface-variant border-light-outline-variant hover:bg-light-surface-container-low"
-                      }`}
-                    >
-                      {soundEnabled ? (
-                        <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      ) : (
-                        <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+                    <div className="flex items-center gap-2">
+                      {gallerySettings?.song_title && (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-light-surface-container-low border border-light-outline-variant text-[11px] font-semibold text-light-primary max-w-[180px]">
+                          <Music className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span className="truncate">
+                            {gallerySettings.song_title}
+                          </span>
+                        </span>
                       )}
-                      <span>{soundEnabled ? "Suara On" : "Suara Off"}</span>
-                    </button>
+
+                      <button
+                        type="button"
+                        onClick={handleToggleGallerySound}
+                        aria-pressed={soundEnabled}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer shrink-0 ${
+                          soundEnabled
+                            ? "bg-light-primary text-light-on-primary border-light-primary hover:bg-light-primary-container"
+                            : "bg-light-surface-container-lowest text-light-on-surface-variant border-light-outline-variant hover:bg-light-surface-container-low"
+                        }`}
+                      >
+                        {soundEnabled ? (
+                          <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>{soundEnabled ? "Suara On" : "Suara Off"}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {filteredGallery.length === 0 ? (
@@ -1439,7 +1638,12 @@ export default function PortalClient() {
       )}
 
       {/* Elemen Audio Khusus Tab Lensa Rambo */}
-      <audio ref={audioRef} src="/rambo-anthem.mp3" loop preload="none" />
+      <audio
+        ref={audioRef}
+        src={gallerySettings?.audio_url || "/rambo-anthem.mp3"}
+        loop
+        preload="none"
+      />
 
       {/* Mobile Pill-Shaped Bottom Navigation Bar */}
       <nav

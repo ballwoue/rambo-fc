@@ -19,6 +19,7 @@ import {
   ImagePlus,
   LogOut,
   MessageSquare,
+  Music,
   Plus,
   ReceiptText,
   Search,
@@ -34,6 +35,7 @@ import {
   type CashLedgerEntry,
   type GalleryCategory,
   type GalleryPhoto,
+  type GallerySettings,
   type Matchday,
   type PaymentStatus,
   type PaymentWithMember,
@@ -48,6 +50,9 @@ import {
 
 type AdminSection = "kas" | "skuad" | "jadwal" | "riwayat" | "galeri";
 type StatusFilter = "all" | PaymentStatus;
+type AdminKasSort = "status-unpaid" | "name-asc" | "paid-desc";
+type AdminSkuadSort = "name-asc" | "jersey" | "active-first";
+type AdminGallerySort = "newest" | "title-asc";
 
 const GALLERY_CATEGORY_LABELS: Record<GalleryCategory, string> = {
   squad: "Foto Bersama",
@@ -70,12 +75,24 @@ export default function AdminDashboardClient() {
   const [squad, setSquad] = useState<SquadMember[]>([]);
   const [ledger, setLedger] = useState<CashLedgerEntry[]>([]);
   const [gallery, setGallery] = useState<GalleryPhoto[]>([]);
+  const [gallerySettings, setGallerySettings] =
+    useState<GallerySettings | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Filters
+  // Filters & Sorting
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [kasSort, setKasSort] = useState<AdminKasSort>("status-unpaid");
+  const [skuadSearch, setSkuadSearch] = useState("");
+  const [skuadSort, setSkuadSort] = useState<AdminSkuadSort>("jersey");
+  const [gallerySearch, setGallerySearch] = useState("");
+  const [gallerySort, setGallerySort] = useState<AdminGallerySort>("newest");
+
+  // Audio Settings Form
+  const [songTitleInput, setSongTitleInput] = useState("");
+  const [audioFileInput, setAudioFileInput] = useState<File | null>(null);
+  const [uploadingAudio, setUploadingAudio] = useState(false);
 
   // Modals
   const [waModalOpen, setWaModalOpen] = useState(false);
@@ -214,31 +231,40 @@ export default function AdminDashboardClient() {
   const fetchAllData = useCallback(async (preferredMatchId?: string) => {
     if (!supabase) return;
 
-    const [matchesRes, squadRes, ledgerRes, galleryRes] = await Promise.all([
-      supabase
-        .from("matches")
-        .select("*")
-        .order("match_number", { ascending: false }),
-      supabase
-        .from("squad_members")
-        .select("*")
-        .order("jersey_number", { ascending: true }),
-      supabase
-        .from("cash_ledger")
-        .select("*")
-        .order("transaction_date", { ascending: false })
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("gallery_photos")
-        .select("*")
-        .order("created_at", { ascending: false }),
-    ]);
+    const [matchesRes, squadRes, ledgerRes, galleryRes, settingsRes] =
+      await Promise.all([
+        supabase
+          .from("matches")
+          .select("*")
+          .order("match_number", { ascending: false }),
+        supabase
+          .from("squad_members")
+          .select("*")
+          .order("jersey_number", { ascending: true }),
+        supabase
+          .from("cash_ledger")
+          .select("*")
+          .order("transaction_date", { ascending: false })
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("gallery_photos")
+          .select("*")
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("gallery_settings")
+          .select("*")
+          .eq("id", 1)
+          .maybeSingle(),
+      ]);
 
     const loadedMatches = (matchesRes.data as Matchday[] | null) ?? [];
     setMatches(loadedMatches);
     setSquad((squadRes.data as SquadMember[] | null) ?? []);
     setLedger((ledgerRes.data as CashLedgerEntry[] | null) ?? []);
     setGallery((galleryRes.data as GalleryPhoto[] | null) ?? []);
+    const loadedSettings = (settingsRes.data as GallerySettings | null) ?? null;
+    setGallerySettings(loadedSettings);
+    setSongTitleInput(loadedSettings?.song_title ?? "");
 
     const targetMatchId =
       preferredMatchId && loadedMatches.some((m) => m.id === preferredMatchId)
@@ -381,14 +407,86 @@ export default function AdminDashboardClient() {
 
   const filteredPayments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return sortedPayments.filter((p) => {
+    const list = sortedPayments.filter((p) => {
       const st = getPaymentStatus(p.amount_paid, p.amount_due);
       const matchesStatus = statusFilter === "all" || st === statusFilter;
       const name = (p.squad_members?.name ?? "").toLowerCase();
       const pos = (p.squad_members?.position ?? "").toLowerCase();
       return matchesStatus && (!q || name.includes(q) || pos.includes(q));
     });
-  }, [sortedPayments, statusFilter, searchQuery]);
+
+    const sorted = [...list];
+    if (kasSort === "status-unpaid") {
+      const order: Record<PaymentStatus, number> = {
+        belum: 0,
+        kurang: 1,
+        lunas: 2,
+      };
+      sorted.sort((a, b) => {
+        const sa = getPaymentStatus(a.amount_paid, a.amount_due);
+        const sb = getPaymentStatus(b.amount_paid, b.amount_due);
+        if (order[sa] !== order[sb]) return order[sa] - order[sb];
+        return (
+          (a.squad_members?.jersey_number ?? 99) -
+          (b.squad_members?.jersey_number ?? 99)
+        );
+      });
+    } else if (kasSort === "name-asc") {
+      sorted.sort((a, b) =>
+        (a.squad_members?.name ?? "").localeCompare(
+          b.squad_members?.name ?? "",
+          "id"
+        )
+      );
+    } else if (kasSort === "paid-desc") {
+      sorted.sort((a, b) => b.amount_paid - a.amount_paid);
+    }
+    return sorted;
+  }, [sortedPayments, statusFilter, searchQuery, kasSort]);
+
+  const filteredSquad = useMemo(() => {
+    const q = skuadSearch.trim().toLowerCase();
+    const list = squad.filter(
+      (m) =>
+        !q ||
+        m.name.toLowerCase().includes(q) ||
+        m.position.toLowerCase().includes(q)
+    );
+    const sorted = [...list];
+    if (skuadSort === "name-asc") {
+      sorted.sort((a, b) => a.name.localeCompare(b.name, "id"));
+    } else if (skuadSort === "jersey") {
+      sorted.sort((a, b) => a.jersey_number - b.jersey_number);
+    } else if (skuadSort === "active-first") {
+      sorted.sort(
+        (a, b) =>
+          Number(b.is_active) - Number(a.is_active) ||
+          a.jersey_number - b.jersey_number
+      );
+    }
+    return sorted;
+  }, [squad, skuadSearch, skuadSort]);
+
+  const filteredGallery = useMemo(() => {
+    const q = gallerySearch.trim().toLowerCase();
+    const list = gallery.filter(
+      (p) =>
+        !q ||
+        p.title.toLowerCase().includes(q) ||
+        (p.caption ?? "").toLowerCase().includes(q)
+    );
+    const sorted = [...list];
+    if (gallerySort === "newest") {
+      sorted.sort(
+        (a, b) =>
+          new Date(b.created_at ?? 0).getTime() -
+          new Date(a.created_at ?? 0).getTime()
+      );
+    } else if (gallerySort === "title-asc") {
+      sorted.sort((a, b) => a.title.localeCompare(b.title, "id"));
+    }
+    return sorted;
+  }, [gallery, gallerySearch, gallerySort]);
 
   const treasurySummary = useMemo(() => {
     let income = 0;
@@ -1047,6 +1145,116 @@ export default function AdminDashboardClient() {
     await fetchAllData(selectedMatchId);
   };
 
+  // --- Audio Settings (Lagu Latar Lensa Rambo) ---
+  const removeOldAudioFile = async (url: string | null | undefined) => {
+    if (!supabase || !url) return;
+    const marker = "/rambo-audio/";
+    const idx = url.indexOf(marker);
+    if (idx !== -1) {
+      const oldPath = decodeURIComponent(url.slice(idx + marker.length));
+      await supabase.storage.from("rambo-audio").remove([oldPath]);
+    }
+  };
+
+  const handleSaveAudioSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+
+    if (!audioFileInput && !gallerySettings?.audio_url) {
+      showToast("Pilih file audio MP3 terlebih dahulu");
+      return;
+    }
+
+    if (audioFileInput && audioFileInput.size > 8 * 1024 * 1024) {
+      showToast("Ukuran file audio maksimal 8 MB");
+      return;
+    }
+
+    setUploadingAudio(true);
+    try {
+      let nextAudioUrl = gallerySettings?.audio_url ?? null;
+
+      if (audioFileInput) {
+        await removeOldAudioFile(gallerySettings?.audio_url);
+        const ext = audioFileInput.name.split(".").pop() || "mp3";
+        const fileName = `rambo-bgm-${Date.now()}.${ext}`;
+        const { error: uploadErr } = await supabase.storage
+          .from("rambo-audio")
+          .upload(fileName, audioFileInput, {
+            contentType: audioFileInput.type || "audio/mpeg",
+            cacheControl: "3600",
+            upsert: false,
+          });
+        if (uploadErr) {
+          throw new Error(uploadErr.message);
+        }
+        const { data: pubData } = supabase.storage
+          .from("rambo-audio")
+          .getPublicUrl(fileName);
+        nextAudioUrl = pubData.publicUrl;
+      }
+
+      const resolvedTitle =
+        songTitleInput.trim() ||
+        audioFileInput?.name.replace(/\.[^/.]+$/, "") ||
+        "Lagu Latar Rambo FC";
+
+      const { error: dbErr } = await supabase.from("gallery_settings").upsert(
+        {
+          id: 1,
+          song_title: resolvedTitle,
+          audio_url: nextAudioUrl,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "id" }
+      );
+
+      if (dbErr) {
+        throw new Error(dbErr.message);
+      }
+
+      setAudioFileInput(null);
+      showToast("Lagu latar Lensa Rambo berhasil disimpan!");
+      await fetchAllData(selectedMatchId);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Gagal menyimpan lagu latar"
+      );
+    } finally {
+      setUploadingAudio(false);
+    }
+  };
+
+  const handleDeleteAudioSettings = async () => {
+    if (!supabase || !gallerySettings?.audio_url) return;
+    if (!window.confirm("Hapus lagu latar Lensa Rambo saat ini?")) return;
+
+    setUploadingAudio(true);
+    try {
+      await removeOldAudioFile(gallerySettings.audio_url);
+      const { error } = await supabase.from("gallery_settings").upsert(
+        {
+          id: 1,
+          song_title: null,
+          audio_url: null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "id" }
+      );
+      if (error) throw new Error(error.message);
+      setSongTitleInput("");
+      setAudioFileInput(null);
+      showToast("Lagu latar dihapus");
+      await fetchAllData(selectedMatchId);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Gagal menghapus lagu latar"
+      );
+    } finally {
+      setUploadingAudio(false);
+    }
+  };
+
   // --- Auth Gate ---
   if (authLoading) {
     return (
@@ -1508,15 +1716,31 @@ export default function AdminDashboardClient() {
                       })}
                     </div>
 
-                    <div className="relative w-full md:w-72">
-                      <Search className="w-4 h-4 text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="search"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Cari nama atau posisi..."
-                        className="w-full pl-10 pr-gutter-md py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[14px] text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
-                      />
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-gutter-sm w-full md:w-auto">
+                      <div className="relative w-full sm:w-64">
+                        <Search className="w-4 h-4 text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="search"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="Cari nama atau posisi..."
+                          className="w-full pl-10 pr-gutter-md py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[14px] text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                        />
+                      </div>
+                      <select
+                        value={kasSort}
+                        onChange={(e) =>
+                          setKasSort(e.target.value as AdminKasSort)
+                        }
+                        aria-label="Urutkan pembayaran"
+                        className="px-gutter-sm py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[13px] font-semibold text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                      >
+                        <option value="status-unpaid">
+                          Urutkan: Belum/Kurang di atas
+                        </option>
+                        <option value="name-asc">Nama (A–Z)</option>
+                        <option value="paid-desc">Nominal Bayar</option>
+                      </select>
                     </div>
                   </div>
 
@@ -1711,7 +1935,7 @@ export default function AdminDashboardClient() {
             {/* SECTION 2: DAFTAR SKUAD (CRUD) */}
             {activeSection === "skuad" && (
               <section className="flex flex-col gap-gutter-md">
-                <div className="flex items-center justify-between gap-gutter-sm">
+                <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
                   <p className="text-[14px] text-light-on-surface-variant">
                     Total {activeSquad.length} pemain aktif dari {squad.length}{" "}
                     terdaftar.
@@ -1724,6 +1948,31 @@ export default function AdminDashboardClient() {
                     <Plus className="w-4 h-4" />
                     Tambah Pemain
                   </button>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-gutter-sm">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={skuadSearch}
+                      onChange={(e) => setSkuadSearch(e.target.value)}
+                      placeholder="Cari nama pemain atau posisi..."
+                      className="w-full pl-10 pr-gutter-md py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[14px] text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                    />
+                  </div>
+                  <select
+                    value={skuadSort}
+                    onChange={(e) =>
+                      setSkuadSort(e.target.value as AdminSkuadSort)
+                    }
+                    aria-label="Urutkan skuad"
+                    className="sm:w-52 px-gutter-sm py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[13px] font-semibold text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                  >
+                    <option value="jersey">Urutkan: Nomor Punggung</option>
+                    <option value="name-asc">Nama (A–Z)</option>
+                    <option value="active-first">Status Aktif</option>
+                  </select>
                 </div>
 
                 <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden">
@@ -1752,7 +2001,7 @@ export default function AdminDashboardClient() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-light-outline-variant">
-                        {squad.map((m) => (
+                        {filteredSquad.map((m) => (
                           <tr
                             key={m.id}
                             className="hover:bg-light-surface-container-low"
@@ -2024,9 +2273,93 @@ export default function AdminDashboardClient() {
               </section>
             )}
 
-            {/* SECTION 5: KELOLA GALERI (LENSA RAMBO CRUD) */}
+            {/* SECTION 5: KELOLA GALERI (LENSA RAMBO CRUD + LAGU LATAR) */}
             {activeSection === "galeri" && (
-              <section className="flex flex-col gap-gutter-md">
+              <section className="flex flex-col gap-gutter-lg">
+                {/* Kartu Lagu Latar Lensa Rambo */}
+                <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-lg flex flex-col gap-gutter-md">
+                  <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+                    <div className="flex items-center gap-gutter-sm">
+                      <span className="w-9 h-9 rounded-lg bg-light-surface-container-low text-light-primary flex items-center justify-center shrink-0">
+                        <Music className="w-5 h-5" aria-hidden="true" />
+                      </span>
+                      <div>
+                        <h2 className="font-headline text-[16px] font-bold text-light-on-surface">
+                          Lagu Latar Lensa Rambo
+                        </h2>
+                        <p className="text-[12px] text-light-on-surface-variant">
+                          {gallerySettings?.song_title
+                            ? `Aktif: ${gallerySettings.song_title}`
+                            : "Belum ada lagu khusus (menggunakan fallback /rambo-anthem.mp3 jika tersedia)"}
+                        </p>
+                      </div>
+                    </div>
+
+                    {gallerySettings?.audio_url && (
+                      <button
+                        type="button"
+                        disabled={uploadingAudio}
+                        onClick={handleDeleteAudioSettings}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-light-outline-variant text-[12px] font-semibold text-light-error hover:bg-light-error-container cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Hapus Lagu
+                      </button>
+                    )}
+                  </div>
+
+                  {gallerySettings?.audio_url && (
+                    <audio
+                      controls
+                      src={gallerySettings.audio_url}
+                      className="w-full h-10"
+                    />
+                  )}
+
+                  <form
+                    onSubmit={handleSaveAudioSettings}
+                    className="grid grid-cols-1 md:grid-cols-3 gap-gutter-sm items-end pt-gutter-sm border-t border-light-outline-variant"
+                  >
+                    <div>
+                      <label className="block font-label text-[12px] font-semibold mb-1">
+                        Judul Lagu
+                      </label>
+                      <input
+                        type="text"
+                        value={songTitleInput}
+                        onChange={(e) => setSongTitleInput(e.target.value)}
+                        placeholder="Contoh: Anthem Rambo FC"
+                        className="w-full px-3 py-2 border border-light-outline-variant rounded text-[13px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-label text-[12px] font-semibold mb-1">
+                        File Audio (MP3, maks 8MB)
+                      </label>
+                      <input
+                        type="file"
+                        accept="audio/mp3,audio/mpeg,audio/*"
+                        onChange={(e) =>
+                          setAudioFileInput(e.target.files?.[0] ?? null)
+                        }
+                        className="w-full text-[12px] file:mr-2 file:py-1.5 file:px-3 file:rounded file:border-0 file:bg-light-surface-container-low file:text-light-primary file:font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <button
+                        type="submit"
+                        disabled={uploadingAudio}
+                        className="w-full inline-flex items-center justify-center gap-1.5 bg-light-primary text-light-on-primary hover:bg-light-primary-container disabled:opacity-50 px-gutter-md py-2 rounded font-label text-[13px] font-semibold cursor-pointer"
+                      >
+                        <Music className="w-4 h-4" />
+                        <span>
+                          {uploadingAudio ? "Menyimpan..." : "Simpan Lagu Latar"}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+
                 <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
                   <p className="text-[14px] text-light-on-surface-variant">
                     Unggah foto matchday, foto bersama skuad, dan momen seru
@@ -2042,22 +2375,50 @@ export default function AdminDashboardClient() {
                   </button>
                 </div>
 
-                {gallery.length === 0 ? (
+                {/* Search & Sort Galeri */}
+                <div className="flex flex-col sm:flex-row gap-gutter-sm">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={gallerySearch}
+                      onChange={(e) => setGallerySearch(e.target.value)}
+                      placeholder="Cari judul atau caption foto..."
+                      className="w-full pl-10 pr-gutter-md py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[14px] text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                    />
+                  </div>
+                  <select
+                    value={gallerySort}
+                    onChange={(e) =>
+                      setGallerySort(e.target.value as AdminGallerySort)
+                    }
+                    aria-label="Urutkan galeri"
+                    className="sm:w-48 px-gutter-sm py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[13px] font-semibold text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                  >
+                    <option value="newest">Urutkan: Terbaru</option>
+                    <option value="title-asc">Judul (A–Z)</option>
+                  </select>
+                </div>
+
+                {filteredGallery.length === 0 ? (
                   <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-xl flex flex-col items-center justify-center text-center gap-gutter-sm">
                     <span className="w-12 h-12 rounded-full bg-light-surface-container-low text-light-primary flex items-center justify-center">
                       <Camera className="w-5 h-5" />
                     </span>
                     <p className="font-title text-[14px] font-semibold text-light-on-surface">
-                      Belum Ada Foto di Galeri
+                      {gallery.length === 0
+                        ? "Belum Ada Foto di Galeri"
+                        : "Foto Tidak Ditemukan"}
                     </p>
                     <p className="text-[12px] text-light-on-surface-variant max-w-xs">
-                      Klik tombol &quot;Unggah Foto&quot; untuk menambahkan foto
-                      langsung dari HP atau laptop.
+                      {gallery.length === 0
+                        ? 'Klik tombol "Unggah Foto" untuk menambahkan foto langsung dari HP atau laptop.'
+                        : "Coba kata kunci pencarian lain."}
                     </p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-gutter-md">
-                    {gallery.map((photo) => (
+                    {filteredGallery.map((photo) => (
                       <article
                         key={photo.id}
                         className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden flex flex-col justify-between"

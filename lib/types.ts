@@ -64,6 +64,13 @@ export interface GalleryPhoto {
   created_at?: string;
 }
 
+export interface GallerySettings {
+  id: number;
+  song_title: string | null;
+  audio_url: string | null;
+  updated_at?: string;
+}
+
 export const TREASURER_INFO = {
   merchantName: "IQBAL DEV, Service",
   nmid: "ID1026660323639",
