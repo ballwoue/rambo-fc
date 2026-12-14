@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowDownLeft,
+  ArrowRight,
   ArrowUpRight,
   Calendar,
   Camera,
@@ -447,17 +448,30 @@ export default function PortalClient() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [lightboxIndex, filteredGallery.length, soundEnabled]);
 
-  const handleToggleGallerySound = async () => {
+  const openLensaRamboWithAudio = () => {
+    setActiveTab("galeri");
+    setSoundEnabled(true);
+    void resumeAudioContext();
+    playPopSound();
+    if (audioRef.current) {
+      audioRef.current.volume = 0.35;
+      audioRef.current.play().catch(() => {
+        // Abaikan secara halus jika file audio belum tersedia atau diblokir
+      });
+    }
+  };
+
+  const handleToggleGallerySound = () => {
     if (!soundEnabled) {
-      await resumeAudioContext();
+      setSoundEnabled(true);
+      void resumeAudioContext();
       playPopSound();
       if (audioRef.current) {
         audioRef.current.volume = 0.35;
         audioRef.current.play().catch(() => {
-          // Abaikan secara halus jika /rambo-anthem.mp3 belum tersedia
+          // Abaikan secara halus jika file audio belum tersedia
         });
       }
-      setSoundEnabled(true);
     } else {
       audioRef.current?.pause();
       setSoundEnabled(false);
@@ -465,10 +479,12 @@ export default function PortalClient() {
   };
 
   const handleSelectTab = (tab: PortalTab) => {
-    if (tab !== "galeri") {
-      audioRef.current?.pause();
-      setSoundEnabled(false);
+    if (tab === "galeri") {
+      openLensaRamboWithAudio();
+      return;
     }
+    audioRef.current?.pause();
+    setSoundEnabled(false);
     setActiveTab(tab);
   };
 
@@ -680,6 +696,33 @@ export default function PortalClient() {
                       </span>
                     </div>
                   </section>
+
+                  {/* Banner Ajakan Lensa Rambo */}
+                  <button
+                    type="button"
+                    onClick={openLensaRamboWithAudio}
+                    className="group w-full text-left bg-gradient-to-r from-light-primary to-light-primary-container text-light-on-primary rounded-lg p-gutter-md flex items-center justify-between gap-gutter-md shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-gutter-sm min-w-0">
+                      <span className="w-10 h-10 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+                        <Camera className="w-5 h-5" aria-hidden="true" />
+                      </span>
+                      <div className="flex flex-col min-w-0">
+                        <span className="font-title text-[14px] font-semibold leading-snug">
+                          📸 Lensa Rambo — Lihat Momen Pertandingan &amp; Foto Skuad Terbaru
+                        </span>
+                        <span className="font-body text-[12px] text-white/80">
+                          {gallery.length > 0
+                            ? `${gallery.length} foto dokumentasi tim siap dilihat`
+                            : "Galeri momen terbaik & aksi lapangan Rambo FC"}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white text-light-primary font-label text-[12px] font-bold shrink-0 group-hover:translate-x-0.5 transition-transform">
+                      <span>Buka Galeri</span>
+                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </span>
+                  </button>
 
                   {/* 3 KPI Cards */}
                   <section
