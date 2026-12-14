@@ -18,6 +18,7 @@ import {
   Flag,
   ImagePlus,
   LogOut,
+  MapPin,
   MessageSquare,
   Music,
   Plus,
@@ -39,7 +40,9 @@ import {
   type Matchday,
   type PaymentStatus,
   type PaymentWithMember,
+  ROUTINE_SCHEDULE,
   type SquadMember,
+  buildWhatsAppInfoAndRecap,
   buildWhatsAppRecap,
   formatJersey,
   formatMatchDate,
@@ -604,6 +607,47 @@ export default function AdminDashboardClient() {
     }
   };
 
+  const handleCopyWaInfoAndRecap = async () => {
+    const text = buildWhatsAppInfoAndRecap(selectedMatch, payments);
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("Teks info & rekap WA berhasil disalin!");
+    } catch {
+      setWaText(text);
+      setWaModalOpen(true);
+      showToast("Preview info & rekap WA dibuka");
+    }
+  };
+
+  const isMatchCashUsed = useMemo(() => {
+    if (!selectedMatch) return false;
+    if (selectedMatch.status === "completed") return true;
+    return ledger.some(
+      (entry) =>
+        entry.type === "expense" && entry.match_id === selectedMatch.id
+    );
+  }, [selectedMatch, ledger]);
+
+  const handleToggleMatchCashUsed = async () => {
+    if (!supabase || !selectedMatch) return;
+    const nextStatus =
+      selectedMatch.status === "completed" ? "booked" : "completed";
+    const { error } = await supabase
+      .from("matches")
+      .update({ status: nextStatus })
+      .eq("id", selectedMatch.id);
+    if (error) {
+      showToast(`Gagal mengubah status kas: ${error.message}`);
+      return;
+    }
+    showToast(
+      nextStatus === "completed"
+        ? "Kas matchday ditandai sudah terpakai (Selesai)"
+        : "Status kas matchday dibuka kembali"
+    );
+    await fetchAllData(selectedMatch.id);
+  };
+
   // --- Squad CRUD ---
   const openNewSquadModal = () => {
     const nextJersey =
@@ -766,8 +810,8 @@ export default function AdminDashboardClient() {
       title: `Rambo FC vs Lawan #${nextNum}`,
       opponent: "",
       match_date: localIso,
-      venue: "Cilandak Minisoccer Arena — Lap. B",
-      maps_url: "",
+      venue: ROUTINE_SCHEDULE.venue,
+      maps_url: ROUTINE_SCHEDULE.mapsUrl,
       fee_per_player: "50000",
       status: "booked",
     });
@@ -1687,6 +1731,46 @@ export default function AdminDashboardClient() {
             {/* SECTION 1: KAS & TAGIHAN */}
             {activeSection === "kas" && (
               <>
+                {/* Bar Operasional: Tandai Dana Terpakai & Salin Info + Rekap WA */}
+                {selectedMatch && (
+                  <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-gutter-sm">
+                    <div className="flex items-center gap-gutter-sm">
+                      <button
+                        type="button"
+                        onClick={handleToggleMatchCashUsed}
+                        aria-pressed={selectedMatch.status === "completed"}
+                        className={`inline-flex items-center gap-2 px-3 py-2 rounded font-label text-[12px] font-semibold border transition-all duration-200 active:scale-[0.98] cursor-pointer ${
+                          isMatchCashUsed
+                            ? "bg-success-container text-on-success-container border-success/40"
+                            : "bg-light-surface-container-low text-light-on-surface border-light-outline-variant hover:border-light-primary"
+                        }`}
+                      >
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>
+                          {selectedMatch.status === "completed"
+                            ? "Dana Sudah Terpakai / Selesai (Aktif)"
+                            : "Tandai Dana Sudah Terpakai / Selesai"}
+                        </span>
+                      </button>
+                      {isMatchCashUsed &&
+                        selectedMatch.status !== "completed" && (
+                          <span className="text-[11px] font-semibold text-success">
+                            Otomatis aktif dari pengeluaran kas
+                          </span>
+                        )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleCopyWaInfoAndRecap}
+                      className="inline-flex items-center justify-center gap-1.5 px-gutter-md py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-[12px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Salin Info &amp; Rekap WA</span>
+                    </button>
+                  </section>
+                )}
+
                 {/* 3 KPI Cards */}
                 <section
                   aria-label="Ringkasan Keuangan"
@@ -2298,6 +2382,32 @@ export default function AdminDashboardClient() {
             {/* SECTION 3: JADWAL MATCHDAY (CRUD) */}
             {activeSection === "jadwal" && (
               <section className="flex flex-col gap-gutter-md">
+                {/* Kartu Jadwal Rutin & Lokasi Kandang */}
+                <article className="bg-light-surface-container-low border border-light-primary rounded-lg p-gutter-md sm:p-gutter-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-gutter-md">
+                  <div className="flex flex-col gap-1">
+                    <span className="font-label text-[11px] font-semibold text-light-primary uppercase tracking-wider">
+                      Jadwal Rutin &amp; Lokasi Kandang
+                    </span>
+                    <p className="font-title text-[15px] font-bold text-light-on-surface">
+                      {ROUTINE_SCHEDULE.dayAndTime}
+                    </p>
+                    <p className="font-body text-[13px] text-light-on-surface-variant flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-light-primary shrink-0" />
+                      <span>{ROUTINE_SCHEDULE.venue}</span>
+                    </p>
+                  </div>
+                  <a
+                    href={ROUTINE_SCHEDULE.mapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-1.5 px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-[12px] font-semibold transition-all duration-200 active:scale-[0.98] shrink-0"
+                  >
+                    <MapPin className="w-3.5 h-3.5" />
+                    <span>Buka di Google Maps</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </article>
+
                 <div className="flex items-center justify-between gap-gutter-sm">
                   <p className="text-[14px] text-light-on-surface-variant">
                     Buat matchday baru akan otomatis men-generate tagihan untuk{" "}

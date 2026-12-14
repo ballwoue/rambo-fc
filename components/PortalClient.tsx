@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type TouchEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import {
   ArrowDownLeft,
@@ -8,11 +15,12 @@ import {
   ArrowUpRight,
   Calendar,
   Camera,
-  Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Copy,
+  Clock,
   Download,
+  ExternalLink,
   Lock,
   MapPin,
   Music,
@@ -40,6 +48,7 @@ import {
   type Matchday,
   type PaymentStatus,
   type PaymentWithMember,
+  ROUTINE_SCHEDULE,
   type SquadMember,
   TREASURER_INFO,
   formatJersey,
@@ -50,6 +59,13 @@ import {
 } from "@/lib/types";
 
 type PortalTab = "kas" | "jadwal" | "skuad" | "laporan" | "galeri";
+const PORTAL_TABS: PortalTab[] = [
+  "kas",
+  "jadwal",
+  "skuad",
+  "laporan",
+  "galeri",
+];
 type StatusFilter = "all" | PaymentStatus;
 type GalleryFilter = "all" | GalleryCategory;
 type KasSortOption =
@@ -91,10 +107,13 @@ export default function PortalClient() {
   const [gallerySearch, setGallerySearch] = useState("");
   const [gallerySort, setGallerySort] = useState<GallerySortOption>("newest");
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const [copiedNmid, setCopiedNmid] = useState(false);
   const [qrisModalOpen, setQrisModalOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(false);
+  const [slideDirection, setSlideDirection] = useState<
+    "right" | "left" | "none"
+  >("none");
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const fetchAllData = useCallback(async (preferredMatchId?: string) => {
     if (!supabase) {
@@ -449,7 +468,21 @@ export default function PortalClient() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [lightboxIndex, filteredGallery.length, soundEnabled]);
 
+  const isMatchCashUsed = useMemo(() => {
+    if (!selectedMatch) return false;
+    if (selectedMatch.status === "completed") return true;
+    return ledger.some(
+      (entry) =>
+        entry.type === "expense" && entry.match_id === selectedMatch.id
+    );
+  }, [selectedMatch, ledger]);
+
   const openLensaRamboWithAudio = () => {
+    const prevIdx = PORTAL_TABS.indexOf(activeTab);
+    const nextIdx = PORTAL_TABS.indexOf("galeri");
+    setSlideDirection(
+      nextIdx > prevIdx ? "right" : nextIdx < prevIdx ? "left" : "none"
+    );
     setActiveTab("galeri");
     setSoundEnabled(true);
     void resumeAudioContext();
@@ -480,8 +513,20 @@ export default function PortalClient() {
   };
 
   const handleSelectTab = (tab: PortalTab) => {
+    if (tab === activeTab) return;
+    const prevIdx = PORTAL_TABS.indexOf(activeTab);
+    const nextIdx = PORTAL_TABS.indexOf(tab);
+    setSlideDirection(nextIdx > prevIdx ? "right" : "left");
+
     if (tab === "galeri") {
-      openLensaRamboWithAudio();
+      setActiveTab("galeri");
+      setSoundEnabled(true);
+      void resumeAudioContext();
+      playPopSound();
+      if (audioRef.current) {
+        audioRef.current.volume = 0.35;
+        audioRef.current.play().catch(() => {});
+      }
       return;
     }
     audioRef.current?.pause();
@@ -489,18 +534,47 @@ export default function PortalClient() {
     setActiveTab(tab);
   };
 
-  const handleCopyNmid = async () => {
-    try {
-      await navigator.clipboard.writeText(TREASURER_INFO.nmid);
-      setCopiedNmid(true);
-      setTimeout(() => setCopiedNmid(false), 2000);
-    } catch {
-      // Fallback ignored if clipboard blocked
+  const handleTouchStart = (e: TouchEvent<HTMLElement>) => {
+    if (lightboxIndex !== null || qrisModalOpen) return;
+    const touch = e.touches[0];
+    if (touch) {
+      touchStartRef.current = { x: touch.clientX, y: touch.clientY };
     }
   };
 
+  const handleTouchEnd = (e: TouchEvent<HTMLElement>) => {
+    if (!touchStartRef.current || lightboxIndex !== null || qrisModalOpen) {
+      touchStartRef.current = null;
+      return;
+    }
+    const touch = e.changedTouches[0];
+    if (!touch) {
+      touchStartRef.current = null;
+      return;
+    }
+    const dx = touch.clientX - touchStartRef.current.x;
+    const dy = touch.clientY - touchStartRef.current.y;
+    touchStartRef.current = null;
+
+    if (Math.abs(dx) >= 65 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      const currentIdx = PORTAL_TABS.indexOf(activeTab);
+      if (dx < 0 && currentIdx < PORTAL_TABS.length - 1) {
+        handleSelectTab(PORTAL_TABS[currentIdx + 1]);
+      } else if (dx > 0 && currentIdx > 0) {
+        handleSelectTab(PORTAL_TABS[currentIdx - 1]);
+      }
+    }
+  };
+
+  const slideClass =
+    slideDirection === "right"
+      ? "animate-slide-in-right"
+      : slideDirection === "left"
+        ? "animate-slide-in-left"
+        : "";
+
   return (
-    <div className="min-h-screen flex flex-col bg-light-surface text-light-on-surface">
+    <div className="min-h-screen flex flex-col bg-light-surface text-light-on-surface overflow-x-hidden">
       {/* Top Header */}
       <header className="bg-light-surface-container-lowest border-b border-light-outline-variant px-gutter-md sm:px-gutter-lg py-gutter-md">
         <div className="max-w-3xl mx-auto flex flex-col gap-gutter-md">
@@ -514,24 +588,19 @@ export default function PortalClient() {
                 height={42}
                 className="w-9 h-10 object-contain shrink-0"
               />
-              <div className="flex flex-col">
-                <div className="flex items-center gap-2">
-                  <span className="font-headline text-[18px] font-bold leading-tight text-light-on-surface">
-                    Rambo FC
-                  </span>
-                  {realtimeConnected && (
-                    <span
-                      title="Terhubung ke Supabase Realtime"
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success-container text-on-success-container text-[11px] font-semibold"
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
-                      Live
-                    </span>
-                  )}
-                </div>
-                <span className="font-body text-[12px] text-light-on-surface-variant">
-                  Portal Kas Pemain
+              <div className="flex items-center gap-2">
+                <span className="font-headline text-[18px] font-bold leading-tight text-light-on-surface">
+                  Rambo FC
                 </span>
+                {realtimeConnected && (
+                  <span
+                    title="Terhubung ke Supabase Realtime"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success-container text-on-success-container text-[11px] font-semibold"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
+                    Live
+                  </span>
+                )}
               </div>
             </div>
 
@@ -608,8 +677,12 @@ export default function PortalClient() {
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 px-gutter-md sm:px-gutter-lg pt-gutter-lg pb-24 md:pb-gutter-lg">
+      {/* Main Content (Swipeable on Mobile) */}
+      <main
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        className="flex-1 px-gutter-md sm:px-gutter-lg pt-gutter-lg pb-24 md:pb-gutter-lg"
+      >
         <div className="max-w-3xl mx-auto flex flex-col gap-gutter-lg">
           {!isSupabaseConfigured && (
             <div className="bg-warning-container border border-warning/30 text-on-warning-container rounded-lg p-gutter-md text-[14px]">
@@ -628,89 +701,55 @@ export default function PortalClient() {
               Memuat data kas &amp; skuad Rambo FC...
             </div>
           ) : (
-            <>
+            <div key={activeTab} className={slideClass}>
               {/* TAB 1: KAS & IURAN */}
               {activeTab === "kas" && (
                 <div className="flex flex-col gap-gutter-lg">
-                  {/* Payment Info Banner */}
+                  {/* Payment Info Banner (Clean & Minimal) */}
                   <section
-                    aria-label="Informasi Rekening Bendahara"
-                    className="bg-light-surface-container-low border border-light-primary rounded-lg p-gutter-md sm:p-gutter-lg flex flex-col gap-gutter-md"
+                    aria-label="Informasi Pembayaran QRIS Bendahara"
+                    className="bg-light-surface-container-low border border-light-primary rounded-lg p-gutter-md sm:p-gutter-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-gutter-md"
                   >
-                    <div className="flex items-start justify-between gap-gutter-md">
-                      <div className="flex flex-col gap-gutter-xs">
-                        <div className="flex items-center gap-gutter-xs text-light-primary">
-                          <QrCode className="w-4 h-4" aria-hidden="true" />
-                          <span className="font-label text-[12px] font-semibold uppercase tracking-wider">
-                            Info Transfer &amp; QRIS
-                          </span>
-                        </div>
-                        <p className="font-title text-[16px] font-semibold text-light-on-surface">
-                          {TREASURER_INFO.merchantName}
-                        </p>
-                        <p className="font-mono text-[13px] font-medium text-light-primary tabular-nums">
-                          NMID: {TREASURER_INFO.nmid} (Kode:{" "}
-                          {TREASURER_INFO.nmidCode})
-                        </p>
-                        <p className="font-body text-[12px] text-light-on-surface-variant">
-                          Scan QRIS (Semua Bank &amp; E-Wallet) • Iuran{" "}
-                          {formatRupiah(
-                            selectedMatch?.fee_per_player ??
-                              TREASURER_INFO.defaultFee
-                          )}{" "}
-                          / pemain
-                        </p>
+                    <div className="flex flex-col gap-gutter-xs min-w-0">
+                      <div className="flex items-center gap-gutter-xs text-light-primary">
+                        <QrCode className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span className="font-label text-[12px] font-semibold uppercase tracking-wider">
+                          Info Transfer &amp; QRIS
+                        </span>
                       </div>
-                      <span className="px-gutter-sm py-gutter-xs rounded bg-light-surface-container-lowest border border-light-outline-variant font-label text-[12px] font-semibold text-light-primary shrink-0">
-                        QRIS Ready
-                      </span>
+                      <p className="font-title text-[16px] font-semibold text-light-on-surface">
+                        {TREASURER_INFO.merchantName}
+                      </p>
+                      <p className="font-body text-[12px] text-light-on-surface-variant">
+                        Scan QRIS (Semua Bank &amp; E-Wallet) · Sertakan nama di
+                        catatan
+                      </p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant">
-                      <button
-                        type="button"
-                        onClick={() => setQrisModalOpen(true)}
-                        className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-sm bg-light-primary text-light-on-primary hover:bg-light-primary-container px-gutter-md py-gutter-sm rounded font-label text-[14px] font-semibold transition-colors duration-120 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2"
-                      >
-                        <QrCode className="w-4 h-4" aria-hidden="true" />
-                        <span>Tampilkan QRIS</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleCopyNmid}
-                        className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-sm bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant hover:bg-light-surface-container px-gutter-md py-gutter-sm rounded font-label text-[14px] font-semibold transition-colors duration-120 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2"
-                      >
-                        {copiedNmid ? (
-                          <Check
-                            className="w-4 h-4 text-success"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Copy className="w-4 h-4" aria-hidden="true" />
-                        )}
-                        <span>
-                          {copiedNmid ? "NMID Tersalin!" : "Salin NMID"}
-                        </span>
-                      </button>
-                      <span className="font-body text-[12px] text-light-on-surface-variant">
-                        Sertakan nama di catatan pembayaran
-                      </span>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQrisModalOpen(true)}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-sm bg-light-primary text-light-on-primary hover:bg-light-primary-container px-gutter-md py-gutter-sm rounded font-label text-[14px] font-semibold transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2"
+                    >
+                      <QrCode className="w-4 h-4" aria-hidden="true" />
+                      <span>Tampilkan QRIS</span>
+                    </button>
                   </section>
 
                   {/* Banner Ajakan Lensa Rambo */}
                   <button
                     type="button"
                     onClick={openLensaRamboWithAudio}
-                    className="group w-full text-left bg-gradient-to-r from-light-primary to-light-primary-container text-light-on-primary rounded-lg p-gutter-md flex items-center justify-between gap-gutter-md shadow-xs hover:shadow-md transition-all duration-150 cursor-pointer"
+                    className="group w-full text-left bg-gradient-to-r from-light-primary to-light-primary-container text-light-on-primary rounded-lg p-gutter-md flex items-center justify-between gap-gutter-sm sm:gap-gutter-md shadow-xs hover:shadow-md transition-all duration-200 active:scale-[0.98] cursor-pointer"
                   >
                     <div className="flex items-center gap-gutter-sm min-w-0">
                       <span className="w-10 h-10 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
                         <Camera className="w-5 h-5" aria-hidden="true" />
                       </span>
                       <div className="flex flex-col min-w-0">
-                        <span className="font-title text-[14px] font-semibold leading-snug">
-                          📸 Lensa Rambo — Lihat Momen Pertandingan &amp; Foto Skuad Terbaru
+                        <span className="font-title text-[13px] sm:text-[14px] font-semibold leading-snug">
+                          Lensa Rambo — Lihat Momen Pertandingan &amp; Foto Skuad
+                          Terbaru
                         </span>
                         <span className="font-body text-[12px] text-white/80">
                           {gallery.length > 0
@@ -719,71 +758,144 @@ export default function PortalClient() {
                         </span>
                       </div>
                     </div>
-                    <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white text-light-primary font-label text-[12px] font-bold shrink-0 group-hover:translate-x-0.5 transition-transform">
+                    <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white text-light-primary font-label text-[11px] sm:text-[12px] font-bold shrink-0 group-hover:translate-x-0.5 transition-transform">
                       <span>Buka Galeri</span>
                       <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                     </span>
                   </button>
 
-                  {/* 3 KPI Cards */}
-                  <section
-                    aria-label="Ringkasan Kas Matchday"
-                    className="grid grid-cols-2 sm:grid-cols-3 gap-gutter-sm sm:gap-gutter-md items-stretch"
-                  >
-                    {/* KPI 1: Target */}
-                    <article className="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-xs">
-                      <span className="font-label text-[12px] font-semibold text-light-on-surface-variant uppercase tracking-wider">
-                        Target
-                      </span>
-                      <p className="font-headline text-[24px] font-bold leading-[30px] text-light-on-surface tabular-nums">
-                        {formatRupiah(counts.target)}
-                      </p>
-                      <span className="font-body text-[12px] text-light-on-surface-variant">
-                        {counts.all || squad.length} pemain
-                      </span>
-                    </article>
+                  {/* 3 KPI Cards (or Status Kas Terpakai / Selesai) */}
+                  {isMatchCashUsed ? (
+                    <section
+                      aria-label="Status Kas Matchday Selesai"
+                      className="flex flex-col gap-gutter-sm"
+                    >
+                      <div className="bg-success-container/70 border border-success/30 rounded-lg p-gutter-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-gutter-sm">
+                        <div className="flex items-center gap-gutter-sm">
+                          <span className="w-9 h-9 rounded-full bg-success text-white flex items-center justify-center shrink-0">
+                            <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
+                          </span>
+                          <div className="flex flex-col">
+                            <span className="font-title text-[14px] font-bold text-on-success-container">
+                              Kas Matchday Ini Sudah Terpakai (Lunas)
+                            </span>
+                            <span className="font-body text-[12px] text-on-success-container/80">
+                              Dana iuran telah disalurkan untuk sewa lapangan.
+                              Saldo aktif direset hingga sesi tagihan baru
+                              dibuka.
+                            </span>
+                          </div>
+                        </div>
+                        <span className="self-start sm:self-center px-3 py-1 rounded-full bg-success text-white font-label text-[11px] font-bold uppercase shrink-0">
+                          Selesai
+                        </span>
+                      </div>
 
-                    {/* KPI 3: Sisa Piutang */}
-                    <article className="h-full sm:order-3 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-xs">
-                      <span className="font-label text-[12px] font-semibold text-light-on-surface-variant uppercase tracking-wider">
-                        Sisa Piutang
-                      </span>
-                      <p className="font-headline text-[24px] font-bold leading-[30px] text-warning tabular-nums">
-                        {formatRupiah(counts.remaining)}
-                      </p>
-                      <span className="font-body text-[12px] text-light-on-surface-variant">
-                        {counts.notLunas} belum lunas
-                      </span>
-                    </article>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-gutter-sm sm:gap-gutter-md items-stretch">
+                        <article className="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-xs">
+                          <span className="font-label text-[12px] font-semibold text-light-on-surface-variant uppercase tracking-wider">
+                            Target Sesi
+                          </span>
+                          <p className="font-headline text-[22px] sm:text-[24px] font-bold leading-[30px] text-light-on-surface tabular-nums">
+                            {formatRupiah(counts.target)}
+                          </p>
+                          <span className="font-body text-[12px] text-light-on-surface-variant">
+                            {counts.all || squad.length} pemain
+                          </span>
+                        </article>
 
-                    {/* KPI 2: Terkumpul */}
-                    <article className="col-span-2 sm:col-span-1 sm:order-2 h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-xs">
-                      <div className="flex items-center justify-between gap-gutter-xs">
+                        <article className="h-full sm:order-3 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-xs">
+                          <span className="font-label text-[12px] font-semibold text-light-on-surface-variant uppercase tracking-wider">
+                            Sisa Piutang
+                          </span>
+                          <p className="font-headline text-[22px] sm:text-[24px] font-bold leading-[30px] text-success tabular-nums">
+                            {formatRupiah(counts.remaining)}
+                          </p>
+                          <span className="font-body text-[12px] text-light-on-surface-variant">
+                            {counts.notLunas === 0
+                              ? "Semua lunas"
+                              : `${counts.notLunas} belum lunas`}
+                          </span>
+                        </article>
+
+                        <article className="col-span-2 sm:col-span-1 sm:order-2 h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-xs">
+                          <div className="flex items-center justify-between gap-gutter-xs">
+                            <span className="font-label text-[12px] font-semibold text-light-on-surface-variant uppercase tracking-wider">
+                              Saldo Aktif
+                            </span>
+                            <span className="font-mono text-[12px] font-semibold text-success">
+                              Terpakai
+                            </span>
+                          </div>
+                          <p className="font-headline text-[22px] sm:text-[24px] font-bold leading-[30px] text-light-on-surface tabular-nums">
+                            Rp 0
+                          </p>
+                          <span className="font-body text-[12px] text-light-on-surface-variant">
+                            Menunggu sesi tagihan berikutnya
+                          </span>
+                        </article>
+                      </div>
+                    </section>
+                  ) : (
+                    <section
+                      aria-label="Ringkasan Kas Matchday"
+                      className="grid grid-cols-2 sm:grid-cols-3 gap-gutter-sm sm:gap-gutter-md items-stretch"
+                    >
+                      {/* KPI 1: Target */}
+                      <article className="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-xs">
                         <span className="font-label text-[12px] font-semibold text-light-on-surface-variant uppercase tracking-wider">
-                          Terkumpul
+                          Target
                         </span>
-                        <span className="font-mono text-[13px] font-medium text-success tabular-nums">
-                          {counts.pct}%
+                        <p className="font-headline text-[22px] sm:text-[24px] font-bold leading-[30px] text-light-on-surface tabular-nums">
+                          {formatRupiah(counts.target)}
+                        </p>
+                        <span className="font-body text-[12px] text-light-on-surface-variant">
+                          {counts.all || squad.length} pemain
                         </span>
-                      </div>
-                      <p className="font-headline text-[24px] font-bold leading-[30px] text-success tabular-nums">
-                        {formatRupiah(counts.totalPaid)}
-                      </p>
-                      <div
-                        className="w-full h-2 bg-light-surface-container-high rounded-full overflow-hidden"
-                        role="progressbar"
-                        aria-valuenow={counts.pct}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-label="Progres kas terkumpul"
-                      >
+                      </article>
+
+                      {/* KPI 3: Sisa Piutang */}
+                      <article className="h-full sm:order-3 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-xs">
+                        <span className="font-label text-[12px] font-semibold text-light-on-surface-variant uppercase tracking-wider">
+                          Sisa Piutang
+                        </span>
+                        <p className="font-headline text-[22px] sm:text-[24px] font-bold leading-[30px] text-warning tabular-nums">
+                          {formatRupiah(counts.remaining)}
+                        </p>
+                        <span className="font-body text-[12px] text-light-on-surface-variant">
+                          {counts.notLunas} belum lunas
+                        </span>
+                      </article>
+
+                      {/* KPI 2: Terkumpul */}
+                      <article className="col-span-2 sm:col-span-1 sm:order-2 h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex flex-col justify-between gap-gutter-xs">
+                        <div className="flex items-center justify-between gap-gutter-xs">
+                          <span className="font-label text-[12px] font-semibold text-light-on-surface-variant uppercase tracking-wider">
+                            Terkumpul
+                          </span>
+                          <span className="font-mono text-[13px] font-medium text-success tabular-nums">
+                            {counts.pct}%
+                          </span>
+                        </div>
+                        <p className="font-headline text-[22px] sm:text-[24px] font-bold leading-[30px] text-success tabular-nums">
+                          {formatRupiah(counts.totalPaid)}
+                        </p>
                         <div
-                          className="h-full bg-success rounded-full transition-all duration-220"
-                          style={{ width: `${counts.pct}%` }}
-                        />
-                      </div>
-                    </article>
-                  </section>
+                          className="w-full h-2 bg-light-surface-container-high rounded-full overflow-hidden"
+                          role="progressbar"
+                          aria-valuenow={counts.pct}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-label="Progres kas terkumpul"
+                        >
+                          <div
+                            className="h-full bg-success rounded-full transition-all duration-220"
+                            style={{ width: `${counts.pct}%` }}
+                          />
+                        </div>
+                      </article>
+                    </section>
+                  )}
 
                   {/* Search & Filter Pills + Player List */}
                   <section
@@ -941,9 +1053,9 @@ export default function PortalClient() {
                                     </span>
                                     {p.squad_members?.position && (
                                       <span className="text-[11px] text-light-on-surface-variant">
-                                        {jersey} • {p.squad_members.position}
+                                        {p.squad_members.position}
                                         {p.payment_method
-                                          ? ` • ${p.payment_method}`
+                                          ? ` · ${p.payment_method}`
                                           : ""}
                                       </span>
                                     )}
@@ -1029,6 +1141,60 @@ export default function PortalClient() {
                       {matches.length} Jadwal
                     </span>
                   </div>
+
+                  {/* Kartu Jadwal Rutin & Lokasi Kandang */}
+                  <article className="bg-light-surface-container-low border border-light-primary rounded-lg p-gutter-md sm:p-gutter-lg flex flex-col gap-gutter-md">
+                    <div className="flex items-start justify-between gap-gutter-sm">
+                      <div className="flex flex-col gap-gutter-xs">
+                        <span className="font-label text-[12px] font-semibold text-light-primary uppercase tracking-wider">
+                          Jadwal Rutin &amp; Lokasi Kandang
+                        </span>
+                        <h3 className="font-title text-[16px] font-bold text-light-on-surface">
+                          Rambo FC Weekly Match
+                        </h3>
+                      </div>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-primary text-light-on-primary font-label text-[11px] font-semibold shrink-0">
+                        Rutin
+                      </span>
+                    </div>
+
+                    <div className="flex flex-col gap-gutter-xs text-light-on-surface">
+                      <div className="flex items-center gap-gutter-sm">
+                        <Clock
+                          className="w-4 h-4 text-light-primary shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="font-body text-[14px] font-semibold">
+                          {ROUTINE_SCHEDULE.dayAndTime}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-gutter-sm">
+                        <MapPin
+                          className="w-4 h-4 text-light-primary shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="font-body text-[14px] text-light-on-surface-variant">
+                          {ROUTINE_SCHEDULE.venue}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="pt-gutter-sm border-t border-light-outline-variant flex items-center justify-between gap-gutter-sm">
+                      <span className="font-body text-[12px] text-light-on-surface-variant">
+                        Kumpul 15 menit sebelum kick-off
+                      </span>
+                      <a
+                        href={ROUTINE_SCHEDULE.mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-xs rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-[12px] font-semibold transition-all duration-200 active:scale-[0.98] shrink-0"
+                      >
+                        <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Buka di Google Maps</span>
+                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                      </a>
+                    </div>
+                  </article>
 
                   {matches.length === 0 ? (
                     <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-xl flex flex-col items-center justify-center text-center gap-gutter-sm">
@@ -1591,7 +1757,7 @@ export default function PortalClient() {
                   )}
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
       </main>
@@ -1618,7 +1784,7 @@ export default function PortalClient() {
                   QRIS Resmi Bendahara
                 </h2>
                 <p className="font-body text-[12px] text-light-on-surface-variant">
-                  {TREASURER_INFO.merchantName} • NMID {TREASURER_INFO.nmid}
+                  {TREASURER_INFO.merchantName}
                 </p>
               </div>
               <button
@@ -1643,17 +1809,17 @@ export default function PortalClient() {
               <button
                 type="button"
                 onClick={() => setQrisModalOpen(false)}
-                className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant text-[13px] font-semibold text-light-on-surface hover:bg-light-surface-container-low cursor-pointer"
+                className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant text-[13px] font-semibold text-light-on-surface hover:bg-light-surface-container-low transition-all duration-200 active:scale-[0.98] cursor-pointer"
               >
                 Tutup
               </button>
               <a
                 href="/qris-iqbal.jpg"
                 download="QRIS-IQBAL-DEV-RamboFC.jpg"
-                className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container text-[13px] font-semibold"
+                className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container text-[13px] font-semibold transition-all duration-200 active:scale-[0.98]"
               >
                 <Download className="w-4 h-4" aria-hidden="true" />
-                <span>Download QRIS</span>
+                <span>Simpan Gambar QRIS</span>
               </a>
             </div>
           </div>

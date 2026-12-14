@@ -79,6 +79,16 @@ export const TREASURER_INFO = {
   defaultFee: 50000,
 };
 
+export const ROUTINE_SCHEDULE = {
+  dayAndTime: "Setiap Hari Sabtu, Pukul 13.00 WIB",
+  shortTime: "Sabtu, 13.00 WIB",
+  venue: "Lapangan Futsal Tiga Putri — Jl. Wonodadi",
+  venueShort: "Lapangan Futsal Tiga Putri, Jl. Wonodadi",
+  mapsUrl:
+    "https://www.google.com/maps/search/?api=1&query=Lapangan+Futsal+Tiga+Putri+Jl+Wonodadi",
+  portalUrl: "https://rambo-fc.vercel.app",
+};
+
 export function formatRupiah(amount: number): string {
   const abs = Math.abs(Math.round(amount));
   const formatted = abs.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
@@ -183,5 +193,65 @@ export function buildWhatsAppRecap(
     "",
     `QRIS: ${TREASURER_INFO.merchantName} (NMID: ${TREASURER_INFO.nmid})`,
     "Keterangan: ✅ Lunas | -20 Kurang (ribu) | ?? Belum Bayar",
+  ].join("\n");
+}
+
+export function buildWhatsAppInfoAndRecap(
+  match: Matchday | null,
+  payments: PaymentWithMember[]
+): string {
+  const sorted = [...payments].sort(
+    (a, b) =>
+      (a.squad_members?.jersey_number ?? 99) -
+      (b.squad_members?.jersey_number ?? 99)
+  );
+
+  const lunasList = sorted.filter(
+    (p) => getPaymentStatus(p.amount_paid, p.amount_due) === "lunas"
+  );
+  const belumLunasList = sorted.filter(
+    (p) => getPaymentStatus(p.amount_paid, p.amount_due) !== "lunas"
+  );
+
+  const lunasLines =
+    lunasList.length > 0
+      ? lunasList.map((p, idx) => {
+          const name = p.squad_members?.name ?? "Pemain";
+          const method = p.payment_method ? ` (${p.payment_method})` : "";
+          return `${idx + 1}. ${name}${method} ✅`;
+        })
+      : ["- Belum ada"];
+
+  const belumLunasLines =
+    belumLunasList.length > 0
+      ? belumLunasList.map((p, idx) => {
+          const name = p.squad_members?.name ?? "Pemain";
+          const status = getPaymentStatus(p.amount_paid, p.amount_due);
+          if (status === "kurang") {
+            const diff = Math.max(0, p.amount_due - p.amount_paid);
+            return `${idx + 1}. ${name} — Kurang ${formatRupiah(diff)} ⏳`;
+          }
+          return `${idx + 1}. ${name} — ${formatRupiah(p.amount_due)} ⏳`;
+        })
+      : ["- Semua sudah lunas 🎉"];
+
+  const headerTitle = match
+    ? `*INFO & REKAP KAS RAMBO FC — MATCHDAY #${match.match_number}*`
+    : "*INFO & REKAP KAS RAMBO FC*";
+
+  return [
+    headerTitle,
+    `🗓️ Jadwal Rutin: ${ROUTINE_SCHEDULE.shortTime}`,
+    `📍 Lokasi: ${ROUTINE_SCHEDULE.venueShort}`,
+    `🗺️ Google Maps: ${ROUTINE_SCHEDULE.mapsUrl}`,
+    "",
+    `*SUDAH LUNAS (${lunasList.length}) ✅*`,
+    ...lunasLines,
+    "",
+    `*BAYAR DI LAPANGAN / BELUM LUNAS (${belumLunasList.length}) ⏳*`,
+    ...belumLunasLines,
+    "",
+    "💬 *Catatan:* Pembayaran bisa dilakukan tunai (cash) di lapangan saat kumpul pukul 13.00 WIB atau lewat QRIS melalui portal resmi tim:",
+    `🔗 ${ROUTINE_SCHEDULE.portalUrl}`,
   ].join("\n");
 }
