@@ -26,6 +26,7 @@ import {
   Music,
   QrCode,
   ReceiptText,
+  RefreshCw,
   Search,
   Shield,
   Users,
@@ -115,8 +116,16 @@ export default function PortalClient() {
   const [slideDirection, setSlideDirection] = useState<
     "right" | "left" | "none"
   >("none");
+  const [pullDistance, setPullDistance] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const touchStartRef = useRef<{
+    x: number;
+    y: number;
+    atTop: boolean;
+  } | null>(null);
+  const isPullingRef = useRef(false);
 
   const fetchAllData = useCallback(async (preferredMatchId?: string) => {
     if (!supabase) {
@@ -559,19 +568,85 @@ export default function PortalClient() {
     setActiveTab(tab);
   };
 
+  const triggerPullRefresh = async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await fetchAllData(selectedMatchId);
+      setRefreshNotice("Data terbaru dimuat");
+      setTimeout(() => {
+        setRefreshNotice((prev) =>
+          prev === "Data terbaru dimuat" ? null : prev
+        );
+      }, 2200);
+    } finally {
+      setIsRefreshing(false);
+      setPullDistance(0);
+    }
+  };
+
   const handleTouchStart = (e: TouchEvent<HTMLElement>) => {
-    if (lightboxIndex !== null || qrisModalOpen) return;
+    if (lightboxIndex !== null || qrisModalOpen || isRefreshing) return;
     const touch = e.touches[0];
     if (touch) {
-      touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+      isPullingRef.current = false;
+      touchStartRef.current = {
+        x: touch.clientX,
+        y: touch.clientY,
+        atTop: window.scrollY <= 0,
+      };
+    }
+  };
+
+  const handleTouchMove = (e: TouchEvent<HTMLElement>) => {
+    if (
+      !touchStartRef.current ||
+      lightboxIndex !== null ||
+      qrisModalOpen ||
+      isRefreshing
+    ) {
+      return;
+    }
+    const touch = e.touches[0];
+    if (!touch) return;
+
+    const dx = touch.clientX - touchStartRef.current.x;
+    const dy = touch.clientY - touchStartRef.current.y;
+
+    if (
+      touchStartRef.current.atTop &&
+      window.scrollY <= 0 &&
+      dy > 0 &&
+      Math.abs(dy) > Math.abs(dx) * 1.2
+    ) {
+      isPullingRef.current = true;
+      const damped = Math.min(105, Math.round(dy * 0.55));
+      setPullDistance(damped);
+    } else if (isPullingRef.current && dy <= 0) {
+      isPullingRef.current = false;
+      setPullDistance(0);
     }
   };
 
   const handleTouchEnd = (e: TouchEvent<HTMLElement>) => {
     if (!touchStartRef.current || lightboxIndex !== null || qrisModalOpen) {
       touchStartRef.current = null;
+      isPullingRef.current = false;
+      setPullDistance(0);
       return;
     }
+
+    if (isPullingRef.current) {
+      isPullingRef.current = false;
+      touchStartRef.current = null;
+      if (pullDistance >= 75) {
+        void triggerPullRefresh();
+      } else {
+        setPullDistance(0);
+      }
+      return;
+    }
+
     const touch = e.changedTouches[0];
     if (!touch) {
       touchStartRef.current = null;
@@ -702,9 +777,53 @@ export default function PortalClient() {
         </div>
       </header>
 
-      {/* Main Content (Swipeable on Mobile) */}
+      {/* Pull-to-Refresh Visual Indicator */}
+      {(pullDistance > 8 || isRefreshing) && (
+        <div
+          aria-live="polite"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-50 pointer-events-none transition-transform duration-150"
+          style={{
+            transform: `translate(-50%, ${isRefreshing ? 12 : Math.min(pullDistance * 0.5, 44)}px)`,
+          }}
+        >
+          <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white border border-purple-200 shadow-lg text-light-primary text-[12px] font-semibold">
+            <span className="w-6 h-6 rounded-full bg-light-surface-container-low flex items-center justify-center">
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+                style={
+                  !isRefreshing
+                    ? { transform: `rotate(${Math.min(pullDistance * 3, 270)}deg)` }
+                    : undefined
+                }
+                aria-hidden="true"
+              />
+            </span>
+            <span>
+              {isRefreshing
+                ? "Memuat data terbaru..."
+                : pullDistance >= 75
+                  ? "Lepaskan untuk memuat ulang"
+                  : "Tarik untuk menyegarkan"}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Brief Refresh Notice Toast */}
+      {refreshNotice && (
+        <div
+          role="status"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-light-inverse-surface text-light-inverse-on-surface shadow-lg text-[12px] font-semibold"
+        >
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+          <span>{refreshNotice}</span>
+        </div>
+      )}
+
+      {/* Main Content (Swipeable + Pull-to-Refresh on Mobile) */}
       <main
         onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         className="flex-1 px-gutter-md sm:px-gutter-lg pt-gutter-lg pb-24 md:pb-gutter-lg"
       >

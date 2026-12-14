@@ -79,6 +79,11 @@
   --radius-full: 9999px;
 }
 
+html,
+body {
+  overscroll-behavior-y: contain;
+}
+
 body {
   background-color: var(--color-light-surface);
   color: var(--color-light-on-surface);

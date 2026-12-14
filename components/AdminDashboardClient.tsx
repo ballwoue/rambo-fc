@@ -1,6 +1,14 @@
 "use client";
 
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type TouchEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import type { Session } from "@supabase/supabase-js";
 import {
@@ -23,6 +31,7 @@ import {
   Music,
   Plus,
   ReceiptText,
+  RefreshCw,
   Search,
   Shield,
   Trash2,
@@ -83,6 +92,14 @@ export default function AdminDashboardClient() {
     useState<GallerySettings | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [pullDistance, setPullDistance] = useState(0);
+  const touchStartRef = useRef<{
+    x: number;
+    y: number;
+    atTop: boolean;
+  } | null>(null);
+  const isPullingRef = useRef(false);
 
   // Filters & Sorting
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -362,6 +379,76 @@ export default function AdminDashboardClient() {
   const handleLogout = async () => {
     if (!supabase) return;
     await supabase.auth.signOut();
+  };
+
+  const handleManualRefresh = async (
+    notice = "Data berhasil diperbarui"
+  ) => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await fetchAllData(selectedMatchId);
+      showToast(notice);
+    } finally {
+      setIsRefreshing(false);
+      setPullDistance(0);
+    }
+  };
+
+  const hasOpenModal =
+    waModalOpen ||
+    paymentModal.open ||
+    squadModal.open ||
+    matchModal.open ||
+    ledgerModal.open ||
+    galleryModal.open;
+
+  const handleAdminTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (hasOpenModal || isRefreshing) return;
+    const touch = e.touches[0];
+    if (touch) {
+      isPullingRef.current = false;
+      touchStartRef.current = {
+        x: touch.clientX,
+        y: touch.clientY,
+        atTop: window.scrollY <= 0,
+      };
+    }
+  };
+
+  const handleAdminTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    if (!touchStartRef.current || hasOpenModal || isRefreshing) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const dx = touch.clientX - touchStartRef.current.x;
+    const dy = touch.clientY - touchStartRef.current.y;
+
+    if (
+      touchStartRef.current.atTop &&
+      window.scrollY <= 0 &&
+      dy > 0 &&
+      Math.abs(dy) > Math.abs(dx) * 1.2
+    ) {
+      isPullingRef.current = true;
+      setPullDistance(Math.min(105, Math.round(dy * 0.55)));
+    } else if (isPullingRef.current && dy <= 0) {
+      isPullingRef.current = false;
+      setPullDistance(0);
+    }
+  };
+
+  const handleAdminTouchEnd = () => {
+    if (!isPullingRef.current) {
+      touchStartRef.current = null;
+      return;
+    }
+    isPullingRef.current = false;
+    touchStartRef.current = null;
+    if (pullDistance >= 75) {
+      void handleManualRefresh("Data terbaru dimuat");
+    } else {
+      setPullDistance(0);
+    }
   };
 
   const selectedMatch = useMemo(
@@ -1558,9 +1645,48 @@ export default function AdminDashboardClient() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-light-surface text-light-on-surface">
-      {/* Persistent Left Sidebar (Desktop) */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 bg-light-surface-container-lowest border-r border-light-outline-variant justify-between p-gutter-lg">
+    <div
+      onTouchStart={handleAdminTouchStart}
+      onTouchMove={handleAdminTouchMove}
+      onTouchEnd={handleAdminTouchEnd}
+      className="min-h-screen flex flex-col lg:flex-row bg-light-surface text-light-on-surface"
+    >
+      {/* Pull-to-Refresh Visual Indicator */}
+      {(pullDistance > 8 || isRefreshing) && (
+        <div
+          aria-live="polite"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-50 pointer-events-none transition-transform duration-150"
+          style={{
+            transform: `translate(-50%, ${isRefreshing ? 12 : Math.min(pullDistance * 0.5, 44)}px)`,
+          }}
+        >
+          <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white border border-purple-200 shadow-lg text-light-primary text-[12px] font-semibold">
+            <span className="w-6 h-6 rounded-full bg-light-surface-container-low flex items-center justify-center">
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+                style={
+                  !isRefreshing
+                    ? {
+                        transform: `rotate(${Math.min(pullDistance * 3, 270)}deg)`,
+                      }
+                    : undefined
+                }
+                aria-hidden="true"
+              />
+            </span>
+            <span>
+              {isRefreshing
+                ? "Memuat data terbaru..."
+                : pullDistance >= 75
+                  ? "Lepaskan untuk memuat ulang"
+                  : "Tarik untuk menyegarkan"}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Persistent Sticky Left Sidebar (Desktop) */}
+      <aside className="hidden lg:sticky lg:top-0 lg:h-screen lg:flex lg:flex-col lg:justify-between lg:w-64 lg:shrink-0 bg-light-surface-container-lowest border-r border-light-outline-variant p-gutter-lg overflow-y-auto">
         <div className="flex flex-col gap-gutter-xl">
           {/* Brand */}
           <div className="flex items-center gap-gutter-md">
@@ -1697,18 +1823,31 @@ export default function AdminDashboardClient() {
                       : "Dashboard Admin & Bendahara Rambo FC"}
                   </p>
                 </div>
-                <div className="flex lg:hidden items-center gap-2">
+                <div className="flex lg:hidden items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isRefreshing}
+                    onClick={() => void handleManualRefresh()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-primary text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                    aria-label="Refresh data"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+                    />
+                    <span className="hidden xs:inline">Refresh</span>
+                  </button>
                   <Link
                     href="/"
-                    className="p-2 rounded border border-light-outline-variant text-light-on-surface-variant"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-low text-light-primary text-[12px] font-semibold"
                     aria-label="Portal Publik"
                   >
-                    <ExternalLink className="w-4 h-4" />
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Portal</span>
                   </Link>
                   <button
                     type="button"
                     onClick={handleLogout}
-                    className="p-2 rounded border border-light-outline-variant text-light-error"
+                    className="p-1.5 rounded border border-light-outline-variant text-light-error cursor-pointer"
                     aria-label="Keluar"
                   >
                     <LogOut className="w-4 h-4" />
@@ -1717,6 +1856,26 @@ export default function AdminDashboardClient() {
               </div>
 
               <div className="flex flex-wrap items-center gap-gutter-sm">
+                <button
+                  type="button"
+                  disabled={isRefreshing}
+                  onClick={() => void handleManualRefresh()}
+                  className="hidden lg:inline-flex items-center gap-1.5 px-3 py-gutter-sm rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low font-label text-[13px] font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                  title="Muat ulang data terbaru dari Supabase"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 text-light-primary ${isRefreshing ? "animate-spin" : ""}`}
+                  />
+                  <span>Refresh</span>
+                </button>
+
+                <Link
+                  href="/"
+                  className="hidden lg:inline-flex items-center gap-1.5 px-3 py-gutter-sm rounded border border-light-outline-variant bg-light-surface-container-low text-light-primary hover:bg-light-surface-container font-label text-[13px] font-semibold transition-colors"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>Portal Publik</span>
+                </Link>
                 {matches.length > 0 && activeSection === "kas" && (
                   <div className="flex items-center gap-gutter-xs">
                     <select
