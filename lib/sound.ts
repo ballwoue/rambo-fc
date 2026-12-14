@@ -1,7 +1,5 @@
 "use client";
 
-const SOUND_STORAGE_KEY = "rambo_fc_sound_muted";
-
 let sharedAudioCtx: AudioContext | null = null;
 
 function getAudioContext(): AudioContext | null {
@@ -14,111 +12,100 @@ function getAudioContext(): AudioContext | null {
   if (!sharedAudioCtx) {
     sharedAudioCtx = new AudioCtx();
   }
-  if (sharedAudioCtx.state === "suspended") {
-    void sharedAudioCtx.resume();
-  }
   return sharedAudioCtx;
 }
 
-export function isSoundMuted(): boolean {
-  if (typeof window === "undefined") return false;
-  return window.localStorage.getItem(SOUND_STORAGE_KEY) === "true";
-}
-
-export function setSoundMuted(muted: boolean): void {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(SOUND_STORAGE_KEY, muted ? "true" : "false");
+export async function resumeAudioContext(): Promise<void> {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === "suspended") {
+    await ctx.resume();
+  }
 }
 
 /**
- * Suara pop/klik halus saat berpindah tab atau membuka modal/lightbox.
+ * Suara pop halus saat mengaktifkan suara, mengganti kategori galeri, atau menggeser foto Lightbox.
  */
 export function playPopSound(): void {
-  if (isSoundMuted()) return;
   const ctx = getAudioContext();
   if (!ctx) return;
+  if (ctx.state === "suspended") {
+    void ctx.resume();
+  }
 
   const now = ctx.currentTime;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
 
   osc.type = "sine";
-  osc.frequency.setValueAtTime(520, now);
-  osc.frequency.exponentialRampToValueAtTime(780, now + 0.055);
+  osc.frequency.setValueAtTime(540, now);
+  osc.frequency.exponentialRampToValueAtTime(840, now + 0.06);
 
-  gain.gain.setValueAtTime(0.06, now);
-  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+  gain.gain.setValueAtTime(0.16, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
 
   osc.connect(gain);
   gain.connect(ctx.destination);
 
   osc.start(now);
-  osc.stop(now + 0.07);
+  osc.stop(now + 0.08);
 }
 
 /**
- * Suara notifikasi sukses halus saat menyimpan data atau mengunggah foto.
+ * Simulasi suara rana / shutter kamera DSLR yang renyah saat membuka foto Lightbox.
  */
-export function playSuccessSound(): void {
-  if (isSoundMuted()) return;
+export function playShutterSound(): void {
   const ctx = getAudioContext();
   if (!ctx) return;
+  if (ctx.state === "suspended") {
+    void ctx.resume();
+  }
 
   const now = ctx.currentTime;
-  const notes = [587.33, 880]; // D5 -> A5
 
-  notes.forEach((freq, idx) => {
-    const start = now + idx * 0.085;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+  // 1. Burst noise singkat (tirai rana kamera membuka & menutup)
+  const bufferSize = Math.floor(ctx.sampleRate * 0.07);
+  const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+  const output = noiseBuffer.getChannelData(0);
+  for (let i = 0; i < bufferSize; i++) {
+    // Envelope cepat di awal & akhir untuk bunyi klik ganda rana
+    const t = i / bufferSize;
+    const env = t < 0.35 ? 1 - t / 0.35 : t > 0.55 ? 1 - (t - 0.55) / 0.45 : 0.15;
+    output[i] = (Math.random() * 2 - 1) * env;
+  }
 
-    osc.type = "triangle";
-    osc.frequency.setValueAtTime(freq, start);
+  const noise = ctx.createBufferSource();
+  noise.buffer = noiseBuffer;
 
-    gain.gain.setValueAtTime(0.07, start);
-    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.14);
+  const bandpass = ctx.createBiquadFilter();
+  bandpass.type = "bandpass";
+  bandpass.frequency.setValueAtTime(2400, now);
+  bandpass.Q.setValueAtTime(1.2, now);
 
-    osc.connect(gain);
-    gain.connect(ctx.destination);
+  const noiseGain = ctx.createGain();
+  noiseGain.gain.setValueAtTime(0.32, now);
+  noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
 
-    osc.start(start);
-    osc.stop(start + 0.15);
-  });
-}
+  noise.connect(bandpass);
+  bandpass.connect(noiseGain);
+  noiseGain.connect(ctx.destination);
 
-/**
- * Suara peluit wasit / sorak singkat yang halus saat pembayaran Lunas.
- */
-export function playWhistleSound(): void {
-  if (isSoundMuted()) return;
-  const ctx = getAudioContext();
-  if (!ctx) return;
+  noise.start(now);
+  noise.stop(now + 0.08);
 
-  const now = ctx.currentTime;
-  const bursts = [
-    { start: 0, duration: 0.11, freqStart: 2450, freqEnd: 2650 },
-    { start: 0.14, duration: 0.2, freqStart: 2550, freqEnd: 2380 },
-  ];
+  // 2. Klik mekanis singkat untuk ketajaman DSLR
+  const clickOsc = ctx.createOscillator();
+  const clickGain = ctx.createGain();
+  clickOsc.type = "triangle";
+  clickOsc.frequency.setValueAtTime(1400, now);
+  clickOsc.frequency.exponentialRampToValueAtTime(280, now + 0.025);
 
-  bursts.forEach((b) => {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+  clickGain.gain.setValueAtTime(0.28, now);
+  clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
 
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(b.freqStart, now + b.start);
-    osc.frequency.linearRampToValueAtTime(
-      b.freqEnd,
-      now + b.start + b.duration
-    );
+  clickOsc.connect(clickGain);
+  clickGain.connect(ctx.destination);
 
-    gain.gain.setValueAtTime(0.001, now + b.start);
-    gain.gain.linearRampToValueAtTime(0.055, now + b.start + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + b.start + b.duration);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(now + b.start);
-    osc.stop(now + b.start + b.duration + 0.01);
-  });
+  clickOsc.start(now);
+  clickOsc.stop(now + 0.035);
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowDownLeft,
@@ -26,9 +26,9 @@ import {
 } from "lucide-react";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import {
-  isSoundMuted,
   playPopSound,
-  setSoundMuted as persistSoundMuted,
+  playShutterSound,
+  resumeAudioContext,
 } from "@/lib/sound";
 import {
   type CashLedgerEntry,
@@ -74,7 +74,8 @@ export default function PortalClient() {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [copiedNmid, setCopiedNmid] = useState(false);
   const [qrisModalOpen, setQrisModalOpen] = useState(false);
-  const [muted, setMuted] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const fetchAllData = useCallback(async (preferredMatchId?: string) => {
     if (!supabase) {
@@ -313,24 +314,19 @@ export default function PortalClient() {
   }, [gallery, galleryFilter]);
 
   useEffect(() => {
-    const id = window.requestAnimationFrame(() => {
-      setMuted(isSoundMuted());
-    });
-    return () => window.cancelAnimationFrame(id);
-  }, []);
-
-  useEffect(() => {
     if (lightboxIndex === null) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setLightboxIndex(null);
       } else if (e.key === "ArrowLeft") {
+        if (soundEnabled) playPopSound();
         setLightboxIndex((prev) =>
           prev === null || filteredGallery.length === 0
             ? null
             : (prev - 1 + filteredGallery.length) % filteredGallery.length
         );
       } else if (e.key === "ArrowRight") {
+        if (soundEnabled) playPopSound();
         setLightboxIndex((prev) =>
           prev === null || filteredGallery.length === 0
             ? null
@@ -340,19 +336,30 @@ export default function PortalClient() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lightboxIndex, filteredGallery.length]);
+  }, [lightboxIndex, filteredGallery.length, soundEnabled]);
 
-  const handleToggleMute = () => {
-    const nextMuted = !muted;
-    setMuted(nextMuted);
-    persistSoundMuted(nextMuted);
-    if (!nextMuted) {
+  const handleToggleGallerySound = async () => {
+    if (!soundEnabled) {
+      await resumeAudioContext();
       playPopSound();
+      if (audioRef.current) {
+        audioRef.current.volume = 0.35;
+        audioRef.current.play().catch(() => {
+          // Abaikan secara halus jika /rambo-anthem.mp3 belum tersedia
+        });
+      }
+      setSoundEnabled(true);
+    } else {
+      audioRef.current?.pause();
+      setSoundEnabled(false);
     }
   };
 
   const handleSelectTab = (tab: PortalTab) => {
-    playPopSound();
+    if (tab !== "galeri") {
+      audioRef.current?.pause();
+      setSoundEnabled(false);
+    }
     setActiveTab(tab);
   };
 
@@ -402,37 +409,14 @@ export default function PortalClient() {
               </div>
             </div>
 
-            {/* Right Header Controls: Sound Toggle + Admin Login */}
-            <div className="flex items-center gap-gutter-sm">
-              <button
-                type="button"
-                onClick={handleToggleMute}
-                aria-label={muted ? "Aktifkan suara" : "Bisukan suara"}
-                title={muted ? "Suara Off (Klik untuk aktifkan)" : "Suara On"}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
-                  muted
-                    ? "bg-light-surface-variant border-light-outline-variant text-light-on-surface-variant"
-                    : "bg-light-surface-container-low border-light-outline-variant text-light-primary hover:bg-light-surface-container"
-                }`}
-              >
-                {muted ? (
-                  <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
-                ) : (
-                  <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-                <span className="hidden sm:inline">
-                  {muted ? "Suara Off" : "Suara On"}
-                </span>
-              </button>
-
-              <Link
-                href="/admin"
-                className="inline-flex items-center gap-gutter-xs text-light-on-surface-variant hover:text-light-primary font-label text-[12px] font-semibold transition-colors duration-120"
-              >
-                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Admin Login</span>
-              </Link>
-            </div>
+            {/* Subtle Admin Login Link */}
+            <Link
+              href="/admin"
+              className="inline-flex items-center gap-gutter-xs text-light-on-surface-variant hover:text-light-primary font-label text-[12px] font-semibold transition-colors duration-120"
+            >
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Admin Login</span>
+            </Link>
           </div>
 
           {/* Matchday Selector Dropdown */}
@@ -559,10 +543,7 @@ export default function PortalClient() {
                     <div className="flex flex-wrap items-center gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant">
                       <button
                         type="button"
-                        onClick={() => {
-                          playPopSound();
-                          setQrisModalOpen(true);
-                        }}
+                        onClick={() => setQrisModalOpen(true)}
                         className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-sm bg-light-primary text-light-on-primary hover:bg-light-primary-container px-gutter-md py-gutter-sm rounded font-label text-[14px] font-semibold transition-colors duration-120 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2"
                       >
                         <QrCode className="w-4 h-4" aria-hidden="true" />
@@ -1197,39 +1178,59 @@ export default function PortalClient() {
                     </span>
                   </div>
 
-                  {/* Filter Kategori Galeri */}
-                  <div
-                    className="flex flex-wrap items-center gap-gutter-xs"
-                    role="tablist"
-                    aria-label="Filter kategori galeri"
-                  >
-                    {(
-                      [
-                        { id: "all", label: "Semua" },
-                        { id: "squad", label: "Foto Bersama" },
-                        { id: "matchday", label: "Aksi Lapangan" },
-                        { id: "fun", label: "Momen Seru" },
-                      ] as const
-                    ).map((cat) => {
-                      const active = galleryFilter === cat.id;
-                      return (
-                        <button
-                          key={cat.id}
-                          type="button"
-                          onClick={() => {
-                            playPopSound();
-                            setGalleryFilter(cat.id);
-                          }}
-                          className={`px-gutter-md py-gutter-xs rounded-full font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
-                            active
-                              ? "bg-light-primary text-light-on-primary"
-                              : "bg-light-surface-container-lowest text-light-on-surface-variant border border-light-outline-variant hover:bg-light-surface-container-low"
-                          }`}
-                        >
-                          {cat.label}
-                        </button>
-                      );
-                    })}
+                  {/* Filter Kategori Galeri & Kontrol Suara Lensa Rambo */}
+                  <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+                    <div
+                      className="flex flex-wrap items-center gap-gutter-xs"
+                      role="tablist"
+                      aria-label="Filter kategori galeri"
+                    >
+                      {(
+                        [
+                          { id: "all", label: "Semua" },
+                          { id: "squad", label: "Foto Bersama" },
+                          { id: "matchday", label: "Aksi Lapangan" },
+                          { id: "fun", label: "Momen Seru" },
+                        ] as const
+                      ).map((cat) => {
+                        const active = galleryFilter === cat.id;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => {
+                              if (soundEnabled) playPopSound();
+                              setGalleryFilter(cat.id);
+                            }}
+                            className={`px-gutter-md py-gutter-xs rounded-full font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
+                              active
+                                ? "bg-light-primary text-light-on-primary"
+                                : "bg-light-surface-container-lowest text-light-on-surface-variant border border-light-outline-variant hover:bg-light-surface-container-low"
+                            }`}
+                          >
+                            {cat.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleGallerySound}
+                      aria-pressed={soundEnabled}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border font-label text-[12px] font-semibold transition-colors duration-120 cursor-pointer ${
+                        soundEnabled
+                          ? "bg-light-primary text-light-on-primary border-light-primary hover:bg-light-primary-container"
+                          : "bg-light-surface-container-lowest text-light-on-surface-variant border-light-outline-variant hover:bg-light-surface-container-low"
+                      }`}
+                    >
+                      {soundEnabled ? (
+                        <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>{soundEnabled ? "Suara On" : "Suara Off"}</span>
+                    </button>
                   </div>
 
                   {filteredGallery.length === 0 ? (
@@ -1254,7 +1255,7 @@ export default function PortalClient() {
                           key={photo.id}
                           type="button"
                           onClick={() => {
-                            playPopSound();
+                            if (soundEnabled) playShutterSound();
                             setLightboxIndex(index);
                           }}
                           className="group text-left bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden hover:border-light-primary transition-all duration-150 cursor-pointer flex flex-col"
@@ -1382,7 +1383,7 @@ export default function PortalClient() {
                 <button
                   type="button"
                   onClick={() => {
-                    playPopSound();
+                    if (soundEnabled) playPopSound();
                     setLightboxIndex(
                       (lightboxIndex - 1 + filteredGallery.length) %
                         filteredGallery.length
@@ -1405,7 +1406,7 @@ export default function PortalClient() {
                 <button
                   type="button"
                   onClick={() => {
-                    playPopSound();
+                    if (soundEnabled) playPopSound();
                     setLightboxIndex(
                       (lightboxIndex + 1) % filteredGallery.length
                     );
@@ -1436,6 +1437,9 @@ export default function PortalClient() {
           </div>
         </div>
       )}
+
+      {/* Elemen Audio Khusus Tab Lensa Rambo */}
+      <audio ref={audioRef} src="/rambo-anthem.mp3" loop preload="none" />
 
       {/* Mobile Pill-Shaped Bottom Navigation Bar */}
       <nav
