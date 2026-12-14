@@ -443,6 +443,21 @@ export default function PortalClient() {
     return sorted;
   }, [gallery, galleryFilter, gallerySearch, gallerySort]);
 
+  const playerGalleryPhotos = useMemo(
+    () => filteredGallery.filter((p) => p.category === "player"),
+    [filteredGallery]
+  );
+
+  const momentGalleryPhotos = useMemo(
+    () => filteredGallery.filter((p) => p.category !== "player"),
+    [filteredGallery]
+  );
+
+  const orderedGallery = useMemo(
+    () => [...playerGalleryPhotos, ...momentGalleryPhotos],
+    [playerGalleryPhotos, momentGalleryPhotos]
+  );
+
   useEffect(() => {
     if (lightboxIndex === null) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -451,22 +466,22 @@ export default function PortalClient() {
       } else if (e.key === "ArrowLeft") {
         if (soundEnabled) playPopSound();
         setLightboxIndex((prev) =>
-          prev === null || filteredGallery.length === 0
+          prev === null || orderedGallery.length === 0
             ? null
-            : (prev - 1 + filteredGallery.length) % filteredGallery.length
+            : (prev - 1 + orderedGallery.length) % orderedGallery.length
         );
       } else if (e.key === "ArrowRight") {
         if (soundEnabled) playPopSound();
         setLightboxIndex((prev) =>
-          prev === null || filteredGallery.length === 0
+          prev === null || orderedGallery.length === 0
             ? null
-            : (prev + 1) % filteredGallery.length
+            : (prev + 1) % orderedGallery.length
         );
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lightboxIndex, filteredGallery.length, soundEnabled]);
+  }, [lightboxIndex, orderedGallery.length, soundEnabled]);
 
   const isMatchCashUsed = useMemo(() => {
     if (!selectedMatch) return false;
@@ -1694,65 +1709,146 @@ export default function PortalClient() {
                       </p>
                     </div>
                   ) : (
-                    <div
-                      className={`grid gap-gutter-md ${
-                        galleryFilter === "player"
-                          ? "grid-cols-2 sm:grid-cols-3 md:grid-cols-4"
-                          : "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 items-start"
-                      }`}
-                    >
-                      {filteredGallery.map((photo, index) => {
-                        const isPlayerPortrait =
-                          photo.category === "player" ||
-                          galleryFilter === "player";
-                        return (
-                          <button
-                            key={photo.id}
-                            type="button"
-                            onClick={() => {
-                              if (soundEnabled) playShutterSound();
-                              setLightboxIndex(index);
-                            }}
-                            className="group text-left bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden hover:border-light-primary transition-all duration-150 cursor-pointer flex flex-col"
-                          >
-                            <div
-                              className={`relative w-full bg-light-surface-variant overflow-hidden ${
-                                isPlayerPortrait
-                                  ? "aspect-[3/4]"
-                                  : "aspect-[4/3]"
-                              }`}
-                            >
-                              <img
-                                src={photo.image_url}
-                                alt={photo.title}
-                                className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${
-                                  isPlayerPortrait ? "object-top" : ""
-                                }`}
-                              />
-                              <span
-                                className={`absolute top-2 left-2 px-2.5 py-0.5 rounded-full text-white text-[10px] font-semibold backdrop-blur-xs ${
-                                  photo.category === "player"
-                                    ? "bg-light-primary/90"
-                                    : "bg-light-on-surface/75"
-                                }`}
-                              >
-                                {GALLERY_CATEGORY_LABELS[photo.category] ??
-                                  photo.category}
-                              </span>
+                    <div className="flex flex-col gap-gutter-lg">
+                      {/* SEKSI ATAS: SKUAD & FOTO PEMAIN (PORTRAIT GRID) */}
+                      {playerGalleryPhotos.length > 0 && (
+                        <div className="flex flex-col gap-gutter-sm">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="w-1.5 h-5 rounded-full bg-light-primary" />
+                              <h3 className="font-headline text-[15px] font-bold text-light-on-surface">
+                                Skuad &amp; Foto Pemain
+                              </h3>
                             </div>
-                            <div className="p-gutter-sm flex flex-col gap-1">
-                              <p className="font-title text-[13px] font-semibold text-light-on-surface line-clamp-1">
-                                {photo.title}
-                              </p>
-                              {photo.caption && (
-                                <p className="font-body text-[11px] text-light-on-surface-variant line-clamp-2">
-                                  {photo.caption}
-                                </p>
-                              )}
+                            <span className="font-mono text-[11px] font-semibold text-light-primary bg-light-surface-container-low px-2.5 py-0.5 rounded-full tabular-nums">
+                              {playerGalleryPhotos.length} Foto
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
+                            {playerGalleryPhotos.map((photo, idx) => {
+                              const [rawName, rawMeta] =
+                                photo.title.split("•").map((s) => s.trim());
+                              return (
+                                <button
+                                  key={photo.id}
+                                  type="button"
+                                  onClick={() => {
+                                    if (soundEnabled) playShutterSound();
+                                    setLightboxIndex(idx);
+                                  }}
+                                  className="group text-left rounded-xl overflow-hidden border border-light-outline-variant bg-[#09090B] hover:border-light-primary shadow-xs hover:shadow-md transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col"
+                                >
+                                  <div className="relative aspect-[3/4] w-full bg-[#18181B] overflow-hidden">
+                                    <img
+                                      src={photo.image_url}
+                                      alt={photo.title}
+                                      className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
+                                    />
+                                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-light-primary/90 text-white text-[10px] font-semibold shadow-xs">
+                                      Foto Pemain
+                                    </span>
+                                  </div>
+
+                                  <div className="p-3 bg-gradient-to-b from-[#18181B] to-[#09090B] flex flex-col gap-2">
+                                    <div className="flex flex-col gap-1">
+                                      <p className="font-headline text-[14px] font-bold text-white leading-snug">
+                                        {rawName || photo.title}
+                                      </p>
+                                      {rawMeta && (
+                                        <span className="self-start inline-flex items-center px-2 py-0.5 rounded-full bg-light-primary/85 text-white font-mono text-[10px] font-semibold">
+                                          {rawMeta}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {photo.caption && (
+                                      <p className="border-l-2 border-light-inverse-primary bg-white/5 px-2.5 py-1.5 rounded-r font-body text-[11px] text-white/85 leading-relaxed whitespace-pre-line">
+                                        {photo.caption}
+                                      </p>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* SEKSI BAWAH: MOMEN PERTANDINGAN & KEBERSAMAAN (LANDSCAPE GRID) */}
+                      {momentGalleryPhotos.length > 0 && (
+                        <div
+                          className={`flex flex-col gap-gutter-sm ${
+                            playerGalleryPhotos.length > 0
+                              ? "pt-gutter-lg border-t border-light-outline-variant"
+                              : ""
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="w-1.5 h-5 rounded-full bg-light-primary" />
+                              <h3 className="font-headline text-[15px] font-bold text-light-on-surface">
+                                Momen Pertandingan &amp; Kebersamaan
+                              </h3>
                             </div>
-                          </button>
-                        );
-                      })}
+                            <span className="font-mono text-[11px] font-semibold text-light-primary bg-light-surface-container-low px-2.5 py-0.5 rounded-full tabular-nums">
+                              {momentGalleryPhotos.length} Foto
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
+                            {momentGalleryPhotos.map((photo, idx) => {
+                              const lightboxPos =
+                                playerGalleryPhotos.length + idx;
+                              const badgeStyle =
+                                photo.category === "matchday"
+                                  ? "bg-light-primary/10 text-light-primary border-light-primary/20"
+                                  : photo.category === "squad"
+                                    ? "bg-success-container text-on-success-container border-success/20"
+                                    : "bg-warning-container text-on-warning-container border-warning/20";
+
+                              return (
+                                <button
+                                  key={photo.id}
+                                  type="button"
+                                  onClick={() => {
+                                    if (soundEnabled) playShutterSound();
+                                    setLightboxIndex(lightboxPos);
+                                  }}
+                                  className="group text-left bg-light-surface-container-lowest border border-light-outline-variant rounded-xl overflow-hidden hover:border-light-primary shadow-xs hover:shadow-md transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col"
+                                >
+                                  <div className="relative aspect-[4/3] w-full bg-light-surface-variant overflow-hidden">
+                                    <img
+                                      src={photo.image_url}
+                                      alt={photo.title}
+                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                    />
+                                  </div>
+
+                                  <div className="p-3.5 flex flex-col gap-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span
+                                        className={`inline-flex items-center px-2 py-0.5 rounded-full border font-label text-[10px] font-bold uppercase tracking-wide ${badgeStyle}`}
+                                      >
+                                        {GALLERY_CATEGORY_LABELS[
+                                          photo.category
+                                        ] ?? photo.category}
+                                      </span>
+                                    </div>
+                                    <p className="font-headline text-[14px] font-bold text-light-on-surface leading-snug">
+                                      {photo.title}
+                                    </p>
+                                    {photo.caption && (
+                                      <p className="bg-light-surface-container-low/80 border-l-2 border-light-primary/60 px-2.5 py-1.5 rounded-r font-body text-[12px] text-light-on-surface-variant leading-relaxed whitespace-pre-line">
+                                        {photo.caption}
+                                      </p>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1827,11 +1923,11 @@ export default function PortalClient() {
       )}
 
       {/* Lightbox Foto Modal */}
-      {lightboxIndex !== null && filteredGallery[lightboxIndex] && (
+      {lightboxIndex !== null && orderedGallery[lightboxIndex] && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={filteredGallery[lightboxIndex].title}
+          aria-label={orderedGallery[lightboxIndex].title}
           className="fixed inset-0 z-50 flex flex-col items-center justify-center p-gutter-md bg-black/90"
           onClick={() => setLightboxIndex(null)}
         >
@@ -1849,14 +1945,14 @@ export default function PortalClient() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="relative w-full flex items-center justify-center">
-              {filteredGallery.length > 1 && (
+              {orderedGallery.length > 1 && (
                 <button
                   type="button"
                   onClick={() => {
                     if (soundEnabled) playPopSound();
                     setLightboxIndex(
-                      (lightboxIndex - 1 + filteredGallery.length) %
-                        filteredGallery.length
+                      (lightboxIndex - 1 + orderedGallery.length) %
+                        orderedGallery.length
                     );
                   }}
                   aria-label="Foto sebelumnya"
@@ -1867,18 +1963,18 @@ export default function PortalClient() {
               )}
 
               <img
-                src={filteredGallery[lightboxIndex].image_url}
-                alt={filteredGallery[lightboxIndex].title}
+                src={orderedGallery[lightboxIndex].image_url}
+                alt={orderedGallery[lightboxIndex].title}
                 className="max-h-[75vh] w-auto max-w-full object-contain rounded-lg"
               />
 
-              {filteredGallery.length > 1 && (
+              {orderedGallery.length > 1 && (
                 <button
                   type="button"
                   onClick={() => {
                     if (soundEnabled) playPopSound();
                     setLightboxIndex(
-                      (lightboxIndex + 1) % filteredGallery.length
+                      (lightboxIndex + 1) % orderedGallery.length
                     );
                   }}
                   aria-label="Foto berikutnya"
@@ -1892,15 +1988,15 @@ export default function PortalClient() {
             <div className="text-center text-white max-w-xl px-4">
               <span className="inline-block px-2.5 py-0.5 rounded-full bg-light-primary text-white text-[11px] font-semibold mb-1">
                 {GALLERY_CATEGORY_LABELS[
-                  filteredGallery[lightboxIndex].category
-                ] ?? filteredGallery[lightboxIndex].category}
+                  orderedGallery[lightboxIndex].category
+                ] ?? orderedGallery[lightboxIndex].category}
               </span>
               <h3 className="font-headline text-[18px] font-bold">
-                {filteredGallery[lightboxIndex].title}
+                {orderedGallery[lightboxIndex].title}
               </h3>
-              {filteredGallery[lightboxIndex].caption && (
-                <p className="font-body text-[13px] text-white/80 mt-1">
-                  {filteredGallery[lightboxIndex].caption}
+              {orderedGallery[lightboxIndex].caption && (
+                <p className="font-body text-[13px] text-white/85 mt-1 whitespace-pre-line">
+                  {orderedGallery[lightboxIndex].caption}
                 </p>
               )}
             </div>

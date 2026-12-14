@@ -590,6 +590,40 @@ export default function AdminDashboardClient() {
     await fetchPaymentsForMatch(p.match_id);
   };
 
+  const handleDeletePayment = async (p: PaymentWithMember) => {
+    if (!supabase) return;
+    const playerName = p.squad_members?.name ?? "pemain ini";
+    if (
+      !window.confirm(
+        `Hapus ${playerName} dari daftar tagihan matchday ini?`
+      )
+    )
+      return;
+
+    const { error } = await supabase.from("payments").delete().eq("id", p.id);
+    if (error) {
+      showToast(`Gagal menghapus tagihan: ${error.message}`);
+      return;
+    }
+
+    // Perbarui target_amount matchday sesuai sisa pemain di daftar tagihan
+    if (selectedMatch && selectedMatch.id === p.match_id) {
+      const { count } = await supabase
+        .from("payments")
+        .select("id", { count: "exact", head: true })
+        .eq("match_id", p.match_id);
+      if (typeof count === "number") {
+        await supabase
+          .from("matches")
+          .update({ target_amount: count * selectedMatch.fee_per_player })
+          .eq("id", p.match_id);
+      }
+    }
+
+    showToast(`${playerName} dihapus dari daftar tagihan`);
+    await fetchAllData(p.match_id);
+  };
+
   // --- WhatsApp Export ---
   const handleExportWhatsApp = async () => {
     if (!selectedMatch) {
@@ -862,16 +896,46 @@ export default function AdminDashboardClient() {
     };
 
     if (matchModal.editing) {
+      // Hitung jumlah tagihan aktual di matchday ini untuk target_amount yang akurat
+      const { count: existingPaymentCount } = await supabase
+        .from("payments")
+        .select("id", { count: "exact", head: true })
+        .eq("match_id", matchModal.editing.id);
+
+      const finalTarget =
+        typeof existingPaymentCount === "number" && existingPaymentCount > 0
+          ? existingPaymentCount * fee
+          : payload.target_amount;
+
       const { error } = await supabase
         .from("matches")
-        .update(payload)
+        .update({ ...payload, target_amount: finalTarget })
         .eq("id", matchModal.editing.id);
       if (error) {
         showToast(`Gagal update matchday: ${error.message}`);
         return;
       }
+
+      // Perbarui amount_due untuk seluruh pemain di matchday ini
+      const { error: payUpdateErr } = await supabase
+        .from("payments")
+        .update({
+          amount_due: fee,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("match_id", matchModal.editing.id);
+
+      if (payUpdateErr) {
+        showToast(
+          `Matchday diperbarui, tapi gagal update tagihan: ${payUpdateErr.message}`
+        );
+      } else {
+        showToast(
+          `Matchday & nominal iuran (${formatRupiah(fee)}/pemain) berhasil diperbarui`
+        );
+      }
+
       setMatchModal((prev) => ({ ...prev, open: false }));
-      showToast("Jadwal matchday diperbarui");
       await fetchAllData(matchModal.editing.id);
       return;
     }
@@ -1654,18 +1718,31 @@ export default function AdminDashboardClient() {
 
               <div className="flex flex-wrap items-center gap-gutter-sm">
                 {matches.length > 0 && activeSection === "kas" && (
-                  <select
-                    value={selectedMatchId}
-                    onChange={(e) => setSelectedMatchId(e.target.value)}
-                    aria-label="Pilih Matchday"
-                    className="px-gutter-sm py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[13px] font-semibold text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
-                  >
-                    {matches.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        MD #{m.match_number} — {m.title}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center gap-gutter-xs">
+                    <select
+                      value={selectedMatchId}
+                      onChange={(e) => setSelectedMatchId(e.target.value)}
+                      aria-label="Pilih Matchday"
+                      className="px-gutter-sm py-gutter-sm bg-light-surface-container-lowest border border-light-outline-variant rounded text-[13px] font-semibold text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                    >
+                      {matches.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          MD #{m.match_number} — {m.title}
+                        </option>
+                      ))}
+                    </select>
+                    {selectedMatch && (
+                      <button
+                        type="button"
+                        onClick={() => openEditMatchModal(selectedMatch)}
+                        className="inline-flex items-center gap-1 px-gutter-sm py-gutter-sm rounded bg-light-surface-container-low text-light-primary border border-light-outline-variant hover:bg-light-surface-container font-label text-[12px] font-semibold transition-colors cursor-pointer shrink-0"
+                        title="Edit judul, tanggal, lokasi & nominal iuran matchday"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit Matchday</span>
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 <button
@@ -2091,6 +2168,15 @@ export default function AdminDashboardClient() {
                                         className="inline-flex items-center justify-center w-8 h-8 rounded bg-light-surface-container-lowest text-light-on-surface-variant border border-light-outline-variant hover:bg-light-surface-container-low hover:text-light-on-surface cursor-pointer"
                                       >
                                         <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeletePayment(p)}
+                                        aria-label={`Hapus ${name} dari tagihan`}
+                                        title={`Hapus ${name} dari tagihan matchday`}
+                                        className="inline-flex items-center justify-center w-8 h-8 rounded bg-light-surface-container-lowest text-light-error border border-light-outline-variant hover:bg-light-error-container cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
                                       </button>
                                     </div>
                                   </td>
@@ -3459,7 +3545,8 @@ export default function AdminDashboardClient() {
                   <input
                     type="number"
                     required
-                    step={5000}
+                    min={0}
+                    step={1000}
                     value={matchModal.fee_per_player}
                     onChange={(e) =>
                       setMatchModal((prev) => ({
@@ -3467,6 +3554,7 @@ export default function AdminDashboardClient() {
                         fee_per_player: e.target.value,
                       }))
                     }
+                    placeholder="Contoh: 35000"
                     className="w-full px-3 py-2 border border-light-outline-variant rounded font-mono text-[13px]"
                   />
                 </div>
@@ -3510,7 +3598,13 @@ export default function AdminDashboardClient() {
                   <option value="completed">Selesai</option>
                 </select>
               </div>
-              {!matchModal.editing && (
+              {matchModal.editing ? (
+                <p className="text-[12px] text-light-primary bg-light-surface-container-low px-3 py-2 rounded">
+                  Mengubah nominal iuran akan otomatis memperbarui tagihan
+                  seluruh pemain di matchday ini dan menghitung ulang status
+                  Lunas / Kurang / Belum Bayar.
+                </p>
+              ) : (
                 <p className="text-[12px] text-light-primary bg-light-surface-container-low px-3 py-2 rounded">
                   Otomatis membuat {activeSquad.length} tagihan pemain aktif
                   senilai{" "}
@@ -3518,22 +3612,41 @@ export default function AdminDashboardClient() {
                   per pemain.
                 </p>
               )}
-              <div className="flex justify-end gap-gutter-sm pt-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setMatchModal((prev) => ({ ...prev, open: false }))
-                  }
-                  className="px-4 py-2 rounded border border-light-outline-variant text-[13px] font-semibold cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded bg-light-primary text-light-on-primary text-[13px] font-semibold cursor-pointer"
-                >
-                  Simpan Matchday
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-gutter-sm pt-2">
+                <div>
+                  {matchModal.editing && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const target = matchModal.editing;
+                        if (!target) return;
+                        setMatchModal((prev) => ({ ...prev, open: false }));
+                        await handleDeleteMatch(target);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-light-error/30 bg-light-error-container text-light-on-error-container hover:bg-light-error hover:text-white text-[12px] font-semibold transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Hapus Matchday Ini
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-gutter-sm">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMatchModal((prev) => ({ ...prev, open: false }))
+                    }
+                    className="px-4 py-2 rounded border border-light-outline-variant text-[13px] font-semibold cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded bg-light-primary text-light-on-primary text-[13px] font-semibold cursor-pointer"
+                  >
+                    Simpan Matchday
+                  </button>
+                </div>
               </div>
             </form>
           </div>
