@@ -107,6 +107,9 @@ export default function PortalClient() {
   const [gallerySearch, setGallerySearch] = useState("");
   const [gallerySort, setGallerySort] = useState<GallerySortOption>("newest");
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [expandedCaptions, setExpandedCaptions] = useState<
+    Record<string, boolean>
+  >({});
   const [qrisModalOpen, setQrisModalOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [slideDirection, setSlideDirection] = useState<
@@ -508,6 +511,13 @@ export default function PortalClient() {
         // Abaikan secara halus jika file audio belum tersedia atau diblokir
       });
     }
+  };
+
+  const toggleCaption = (photoId: string) => {
+    setExpandedCaptions((prev) => ({
+      ...prev,
+      [photoId]: !prev[photoId],
+    }));
   };
 
   const handleToggleGallerySound = () => {
@@ -1725,49 +1735,94 @@ export default function PortalClient() {
                             </span>
                           </div>
 
-                          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
+                          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-stretch">
                             {playerGalleryPhotos.map((photo, idx) => {
                               const [rawName, rawMeta] =
                                 photo.title.split("•").map((s) => s.trim());
+                              const isExpanded = Boolean(
+                                expandedCaptions[photo.id]
+                              );
+                              const captionText = photo.caption?.trim() ?? "";
+                              const isLongCaption =
+                                captionText.length > 52 ||
+                                captionText.includes("\n");
+
+                              const handleOpenPhoto = () => {
+                                if (soundEnabled) playShutterSound();
+                                setLightboxIndex(idx);
+                              };
+
                               return (
-                                <button
+                                <article
                                   key={photo.id}
-                                  type="button"
-                                  onClick={() => {
-                                    if (soundEnabled) playShutterSound();
-                                    setLightboxIndex(idx);
-                                  }}
-                                  className="group text-left rounded-xl overflow-hidden border border-light-outline-variant bg-[#09090B] hover:border-light-primary shadow-xs hover:shadow-md transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col"
+                                  className="group h-full flex flex-col bg-white border-2 border-slate-200 hover:border-purple-400 shadow-sm hover:shadow-md rounded-2xl overflow-hidden transition-all duration-200"
                                 >
-                                  <div className="relative aspect-[3/4] w-full bg-[#18181B] overflow-hidden">
+                                  <button
+                                    type="button"
+                                    onClick={handleOpenPhoto}
+                                    className="relative aspect-[3/4] w-full bg-slate-100 overflow-hidden cursor-pointer block shrink-0"
+                                  >
                                     <img
                                       src={photo.image_url}
                                       alt={photo.title}
                                       className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
                                     />
-                                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-light-primary/90 text-white text-[10px] font-semibold shadow-xs">
+                                    <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-light-primary/90 text-white text-[10px] font-bold shadow-xs">
                                       Foto Pemain
                                     </span>
-                                  </div>
+                                  </button>
 
-                                  <div className="p-3 bg-gradient-to-b from-[#18181B] to-[#09090B] flex flex-col gap-2">
-                                    <div className="flex flex-col gap-1">
-                                      <p className="font-headline text-[14px] font-bold text-white leading-snug">
+                                  <div className="flex-1 flex flex-col justify-between gap-2.5 p-3 border-t border-slate-200/80 bg-white">
+                                    <button
+                                      type="button"
+                                      onClick={handleOpenPhoto}
+                                      className="text-left flex flex-col gap-1.5 cursor-pointer"
+                                    >
+                                      <p className="font-headline text-[14px] font-extrabold text-slate-900 leading-snug">
                                         {rawName || photo.title}
                                       </p>
                                       {rawMeta && (
-                                        <span className="self-start inline-flex items-center px-2 py-0.5 rounded-full bg-light-primary/85 text-white font-mono text-[10px] font-semibold">
+                                        <span className="self-start inline-flex items-center px-2.5 py-0.5 rounded-full bg-purple-600 text-white font-mono text-[10px] font-bold tracking-wide">
                                           {rawMeta}
                                         </span>
                                       )}
+                                    </button>
+
+                                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2 text-xs text-slate-600 min-h-[3.25rem] flex flex-col justify-between gap-1">
+                                      {captionText ? (
+                                        <>
+                                          <p
+                                            className={
+                                              isExpanded
+                                                ? "leading-relaxed whitespace-pre-line"
+                                                : "line-clamp-2 leading-relaxed"
+                                            }
+                                          >
+                                            {captionText}
+                                          </p>
+                                          {isLongCaption && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                toggleCaption(photo.id);
+                                              }}
+                                              className="self-start text-[11px] font-bold text-purple-700 hover:text-purple-900 hover:underline cursor-pointer mt-0.5"
+                                            >
+                                              {isExpanded
+                                                ? "Tutup"
+                                                : "Selengkapnya..."}
+                                            </button>
+                                          )}
+                                        </>
+                                      ) : (
+                                        <p className="text-[11px] text-slate-400 italic">
+                                          Skuad Rambo FC
+                                        </p>
+                                      )}
                                     </div>
-                                    {photo.caption && (
-                                      <p className="border-l-2 border-light-inverse-primary bg-white/5 px-2.5 py-1.5 rounded-r font-body text-[11px] text-white/85 leading-relaxed whitespace-pre-line">
-                                        {photo.caption}
-                                      </p>
-                                    )}
                                   </div>
-                                </button>
+                                </article>
                               );
                             })}
                           </div>
