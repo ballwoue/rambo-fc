@@ -923,16 +923,24 @@ export default function PortalClient() {
                             >
                               <div className="flex items-center justify-between gap-gutter-sm">
                                 <div className="flex items-center gap-gutter-sm">
-                                  <span className="w-8 h-8 rounded-full bg-light-surface-container-low text-light-primary font-mono text-[13px] font-medium flex items-center justify-center shrink-0 tabular-nums">
-                                    {jersey}
-                                  </span>
+                                  {p.squad_members?.avatar_url ? (
+                                    <img
+                                      src={p.squad_members.avatar_url}
+                                      alt={memberName}
+                                      className="w-9 h-9 rounded-full object-cover object-top border border-light-outline-variant shrink-0"
+                                    />
+                                  ) : (
+                                    <span className="w-9 h-9 rounded-full bg-light-surface-container-low text-light-primary font-mono text-[13px] font-medium flex items-center justify-center shrink-0 tabular-nums">
+                                      {jersey}
+                                    </span>
+                                  )}
                                   <div className="flex flex-col">
                                     <span className="font-title text-[14px] font-semibold text-light-on-surface">
                                       {memberName}
                                     </span>
                                     {p.squad_members?.position && (
                                       <span className="text-[11px] text-light-on-surface-variant">
-                                        {p.squad_members.position}
+                                        {jersey} • {p.squad_members.position}
                                         {p.payment_method
                                           ? ` • ${p.payment_method}`
                                           : ""}
@@ -1213,37 +1221,64 @@ export default function PortalClient() {
                       </p>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm sm:gap-gutter-md">
-                      {filteredSquad.map((member) => (
-                        <article
-                          key={member.id}
-                          className="bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-gutter-md flex items-center justify-between gap-gutter-sm"
-                        >
-                          <div className="flex items-center gap-gutter-sm">
-                            <span className="w-10 h-10 rounded-full bg-light-surface-container-low text-light-primary font-mono text-[13px] font-semibold flex items-center justify-center shrink-0 tabular-nums">
-                              {formatJersey(member.jersey_number)}
-                            </span>
-                            <div className="flex flex-col">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-title text-[14px] font-semibold text-light-on-surface">
-                                  {member.name}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-gutter-sm sm:gap-gutter-md">
+                      {filteredSquad.map((member) => {
+                        const initials = member.name
+                          .split(" ")
+                          .slice(0, 2)
+                          .map((w) => w[0] ?? "")
+                          .join("")
+                          .toUpperCase();
+                        return (
+                          <article
+                            key={member.id}
+                            className="group relative aspect-[3/4] rounded-xl overflow-hidden border border-light-outline-variant bg-[#09090B] shadow-xs hover:border-light-primary transition-all duration-150"
+                          >
+                            {member.avatar_url ? (
+                              <img
+                                src={member.avatar_url}
+                                alt={member.name}
+                                className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
+                              />
+                            ) : (
+                              <div className="w-full h-full bg-gradient-to-br from-[#18181B] via-[#2E1065] to-[#09090B] flex flex-col items-center justify-center relative overflow-hidden">
+                                <span className="font-headline text-[72px] font-extrabold text-white/5 select-none leading-none tabular-nums">
+                                  {member.jersey_number}
                                 </span>
-                                {member.is_captain && (
-                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-light-surface-container text-light-primary text-[10px] font-bold uppercase">
-                                    <Shield className="w-2.5 h-2.5" />C
-                                  </span>
-                                )}
+                                <span className="absolute w-16 h-16 rounded-full bg-white/10 border border-white/20 text-white font-headline text-[22px] font-bold flex items-center justify-center">
+                                  {initials || "?"}
+                                </span>
                               </div>
-                              <span className="font-body text-[12px] text-light-on-surface-variant">
-                                {member.position}
+                            )}
+
+                            {/* Top Badges: Nomor Punggung & Kapten */}
+                            <div className="absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-1 pointer-events-none">
+                              <span className="font-headline text-[22px] sm:text-[24px] font-extrabold text-white leading-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)] tabular-nums">
+                                {formatJersey(member.jersey_number)}
                               </span>
+                              {member.is_captain && (
+                                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-primary text-white text-[10px] font-bold uppercase shadow">
+                                  <Shield className="w-2.5 h-2.5" />
+                                  C
+                                </span>
+                              )}
                             </div>
-                          </div>
-                          <span className="px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container font-label text-[11px] font-semibold">
-                            Aktif
-                          </span>
-                        </article>
-                      ))}
+
+                            {/* Bottom Dark Gradient Overlay: Nama & Posisi */}
+                            <div className="absolute inset-x-0 bottom-0 pt-10 pb-3 px-3 bg-gradient-to-t from-black/90 via-black/35 to-transparent flex flex-col gap-1">
+                              <span className="font-headline text-[14px] sm:text-[15px] font-bold text-white leading-tight line-clamp-1 drop-shadow">
+                                {member.name}
+                              </span>
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="inline-block px-2 py-0.5 rounded-full bg-light-primary/90 text-white font-label text-[10px] font-semibold uppercase tracking-wide">
+                                  {member.position}
+                                </span>
+                                <span className="w-2 h-2 rounded-full bg-emerald-400" title="Aktif" />
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
