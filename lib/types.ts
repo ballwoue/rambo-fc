@@ -54,7 +54,7 @@ export interface CashLedgerEntry {
   created_at?: string;
 }
 
-export type GalleryCategory = "matchday" | "squad" | "fun";
+export type GalleryCategory = "matchday" | "squad" | "fun" | "player";
 
 export interface GalleryPhoto {
   id: string;

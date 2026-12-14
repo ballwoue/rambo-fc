@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS public.gallery_photos (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   title TEXT NOT NULL,
   caption TEXT,
-  category TEXT NOT NULL DEFAULT 'matchday' CHECK (category IN ('matchday', 'squad', 'fun')),
+  category TEXT NOT NULL DEFAULT 'matchday' CHECK (category IN ('matchday', 'squad', 'fun', 'player')),
   image_url TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

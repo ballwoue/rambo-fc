@@ -64,6 +64,7 @@ type GallerySortOption = "newest" | "oldest" | "title-asc";
 const GALLERY_CATEGORY_LABELS: Record<GalleryCategory, string> = {
   squad: "Foto Bersama",
   matchday: "Aksi Lapangan",
+  player: "Foto Pemain",
   fun: "Momen Seru",
 };
 
@@ -1454,8 +1455,9 @@ export default function PortalClient() {
                       {(
                         [
                           { id: "all", label: "Semua" },
-                          { id: "squad", label: "Foto Bersama" },
                           { id: "matchday", label: "Aksi Lapangan" },
+                          { id: "squad", label: "Foto Bersama" },
+                          { id: "player", label: "Foto Pemain" },
                           { id: "fun", label: "Momen Seru" },
                         ] as const
                       ).map((cat) => {
@@ -1526,40 +1528,65 @@ export default function PortalClient() {
                       </p>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-gutter-md">
-                      {filteredGallery.map((photo, index) => (
-                        <button
-                          key={photo.id}
-                          type="button"
-                          onClick={() => {
-                            if (soundEnabled) playShutterSound();
-                            setLightboxIndex(index);
-                          }}
-                          className="group text-left bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden hover:border-light-primary transition-all duration-150 cursor-pointer flex flex-col"
-                        >
-                          <div className="relative aspect-[4/3] w-full bg-light-surface-variant overflow-hidden">
-                            <img
-                              src={photo.image_url}
-                              alt={photo.title}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                            />
-                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-light-on-surface/75 text-white text-[10px] font-semibold backdrop-blur-xs">
-                              {GALLERY_CATEGORY_LABELS[photo.category] ??
-                                photo.category}
-                            </span>
-                          </div>
-                          <div className="p-gutter-sm flex flex-col gap-1">
-                            <p className="font-title text-[13px] font-semibold text-light-on-surface line-clamp-1">
-                              {photo.title}
-                            </p>
-                            {photo.caption && (
-                              <p className="font-body text-[11px] text-light-on-surface-variant line-clamp-2">
-                                {photo.caption}
+                    <div
+                      className={`grid gap-gutter-md ${
+                        galleryFilter === "player"
+                          ? "grid-cols-2 sm:grid-cols-3 md:grid-cols-4"
+                          : "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 items-start"
+                      }`}
+                    >
+                      {filteredGallery.map((photo, index) => {
+                        const isPlayerPortrait =
+                          photo.category === "player" ||
+                          galleryFilter === "player";
+                        return (
+                          <button
+                            key={photo.id}
+                            type="button"
+                            onClick={() => {
+                              if (soundEnabled) playShutterSound();
+                              setLightboxIndex(index);
+                            }}
+                            className="group text-left bg-light-surface-container-lowest border border-light-outline-variant rounded-lg overflow-hidden hover:border-light-primary transition-all duration-150 cursor-pointer flex flex-col"
+                          >
+                            <div
+                              className={`relative w-full bg-light-surface-variant overflow-hidden ${
+                                isPlayerPortrait
+                                  ? "aspect-[3/4]"
+                                  : "aspect-[4/3]"
+                              }`}
+                            >
+                              <img
+                                src={photo.image_url}
+                                alt={photo.title}
+                                className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${
+                                  isPlayerPortrait ? "object-top" : ""
+                                }`}
+                              />
+                              <span
+                                className={`absolute top-2 left-2 px-2.5 py-0.5 rounded-full text-white text-[10px] font-semibold backdrop-blur-xs ${
+                                  photo.category === "player"
+                                    ? "bg-light-primary/90"
+                                    : "bg-light-on-surface/75"
+                                }`}
+                              >
+                                {GALLERY_CATEGORY_LABELS[photo.category] ??
+                                  photo.category}
+                              </span>
+                            </div>
+                            <div className="p-gutter-sm flex flex-col gap-1">
+                              <p className="font-title text-[13px] font-semibold text-light-on-surface line-clamp-1">
+                                {photo.title}
                               </p>
-                            )}
-                          </div>
-                        </button>
-                      ))}
+                              {photo.caption && (
+                                <p className="font-body text-[11px] text-light-on-surface-variant line-clamp-2">
+                                  {photo.caption}
+                                </p>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>

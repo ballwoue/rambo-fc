@@ -58,6 +58,7 @@ const GALLERY_CATEGORY_LABELS: Record<GalleryCategory, string> = {
   squad: "Foto Bersama",
   matchday: "Aksi Lapangan",
   fun: "Momen Seru",
+  player: "Foto Pemain",
 };
 
 export default function AdminDashboardClient() {
@@ -193,6 +194,7 @@ export default function AdminDashboardClient() {
     title: string;
     caption: string;
     category: GalleryCategory;
+    selectedPlayerId: string;
     files: Array<{ id: string; file: File; previewUrl: string }>;
     uploading: boolean;
     uploadProgress: string;
@@ -202,6 +204,7 @@ export default function AdminDashboardClient() {
     title: "",
     caption: "",
     category: "matchday",
+    selectedPlayerId: "",
     files: [],
     uploading: false,
     uploadProgress: "",
@@ -984,6 +987,7 @@ export default function AdminDashboardClient() {
     setGalleryModal((prev) => ({
       ...prev,
       open: false,
+      selectedPlayerId: "",
       files: [],
       uploading: false,
       uploadProgress: "",
@@ -997,6 +1001,7 @@ export default function AdminDashboardClient() {
       title: "",
       caption: "",
       category: "matchday",
+      selectedPlayerId: "",
       files: [],
       uploading: false,
       uploadProgress: "",
@@ -1010,6 +1015,7 @@ export default function AdminDashboardClient() {
       title: photo.title,
       caption: photo.caption ?? "",
       category: photo.category,
+      selectedPlayerId: "",
       files: [],
       uploading: false,
       uploadProgress: "",
@@ -2802,6 +2808,62 @@ export default function AdminDashboardClient() {
 
               <div>
                 <label className="block font-label text-[12px] font-semibold mb-1">
+                  Kategori
+                </label>
+                <select
+                  disabled={galleryModal.uploading}
+                  value={galleryModal.category}
+                  onChange={(e) => {
+                    const nextCategory = e.target.value as GalleryCategory;
+                    setGalleryModal((prev) => ({
+                      ...prev,
+                      category: nextCategory,
+                      selectedPlayerId:
+                        nextCategory === "player" ? prev.selectedPlayerId : "",
+                    }));
+                  }}
+                  className="w-full px-3 py-2 border border-light-outline-variant rounded text-[14px]"
+                >
+                  <option value="matchday">Aksi Lapangan (Matchday)</option>
+                  <option value="squad">Foto Bersama (Squad)</option>
+                  <option value="player">Foto Pemain (Player)</option>
+                  <option value="fun">Momen Seru (Fun)</option>
+                </select>
+              </div>
+
+              {galleryModal.category === "player" && (
+                <div>
+                  <label className="block font-label text-[12px] font-semibold mb-1">
+                    Pilih Pemain dari Daftar Skuad
+                  </label>
+                  <select
+                    disabled={galleryModal.uploading}
+                    value={galleryModal.selectedPlayerId}
+                    onChange={(e) => {
+                      const memberId = e.target.value;
+                      const chosen = squad.find((m) => m.id === memberId);
+                      setGalleryModal((prev) => ({
+                        ...prev,
+                        selectedPlayerId: memberId,
+                        title: chosen
+                          ? `${chosen.name} • ${formatJersey(chosen.jersey_number)} ${chosen.position}`
+                          : prev.title,
+                      }));
+                    }}
+                    className="w-full px-3 py-2 border border-light-primary/50 bg-light-surface-container-low rounded text-[14px] font-semibold text-light-on-surface"
+                  >
+                    <option value="">— Pilih nama pemain —</option>
+                    {squad.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({formatJersey(m.jersey_number)} - {m.position})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-label text-[12px] font-semibold mb-1">
                   {galleryModal.editing
                     ? "Judul Foto"
                     : "Judul Dasar (Opsional — otomatis diberi nomor urut)"}
@@ -2820,31 +2882,12 @@ export default function AdminDashboardClient() {
                   placeholder={
                     galleryModal.editing
                       ? "Contoh: Kemenangan Matchday #12"
-                      : "Contoh: Matchday #12 (kosongkan = pakai nama file)"
+                      : galleryModal.category === "player"
+                        ? "Otomatis terisi saat memilih pemain di atas"
+                        : "Contoh: Matchday #12 (kosongkan = pakai nama file)"
                   }
                   className="w-full px-3 py-2 border border-light-outline-variant rounded text-[14px]"
                 />
-              </div>
-
-              <div>
-                <label className="block font-label text-[12px] font-semibold mb-1">
-                  Kategori
-                </label>
-                <select
-                  disabled={galleryModal.uploading}
-                  value={galleryModal.category}
-                  onChange={(e) =>
-                    setGalleryModal((prev) => ({
-                      ...prev,
-                      category: e.target.value as GalleryCategory,
-                    }))
-                  }
-                  className="w-full px-3 py-2 border border-light-outline-variant rounded text-[14px]"
-                >
-                  <option value="matchday">Aksi Lapangan (Matchday)</option>
-                  <option value="squad">Foto Bersama (Squad)</option>
-                  <option value="fun">Momen Seru (Fun)</option>
-                </select>
               </div>
 
               <div>
